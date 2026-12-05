@@ -105,17 +105,17 @@ describe("実行前の検証", () => {
     ["schema の知らない type", `steps:\n  - id: a\n    agent:\n      prompt: p\n      schema: { type: obj }`, ".type は object"],
     ["schema の enum にオブジェクト", `steps:\n  - id: a\n    agent:\n      prompt: p\n      schema: { enum: [{ a: 1 }] }`, ".enum は文字列・有限の数・真偽値・null の配列"],
     ["schema の enum に有限でない数", `steps:\n  - id: a\n    agent:\n      prompt: p\n      schema: { enum: [.nan] }`, ".enum は文字列・有限の数・真偽値・null の配列"],
-  ])("%s は run と check のどちらでも誤りにし、1段も動かさない", (_, body, message) => {
+  ])("%s は run でも run --dry-run でも誤りにし、1段も動かさない", (_, body, message) => {
     const r = run(`name: invalid\n${body}\n`);
     expect(r.code).toBe(2);
     expect(r.stderr).toContain(message);
-    const c = cli("check", "flow.yaml");
+    const c = cli("run", "flow.yaml", "--dry-run");
     expect(c.code).toBe(2);
     expect(c.stderr).toContain(message);
     expect(existsSync(runsDir)).toBe(false);
   });
 
-  test("check は誤りが無ければ段の並びを出し、何も実行せず記録も作らない", () => {
+  test("run --dry-run は誤りが無ければ段の並びを出し、何も実行せず記録も作らない", () => {
     writeFileSync(
       join(work, "flow.yaml"),
       `name: dry
@@ -134,7 +134,7 @@ steps:
     gate: よいですか？
 `,
     );
-    const r = cli("check", "flow.yaml");
+    const r = cli("run", "flow.yaml", "--dry-run");
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("段は3つ");
     expect(r.stdout).toContain("2. b  agent  条件 {{a.outputs.go}}  道具 Read  予算 $1");

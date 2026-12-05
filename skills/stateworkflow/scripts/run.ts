@@ -1026,11 +1026,11 @@ async function cmdRun(yamlPath: string, runsDir: string): Promise<number> {
   }
 }
 
-// run と同じ検証だけをし、何も実行せず記録も作らずに、段の並びを出す
-function cmdCheck(yamlPath: string): number {
+// run --dry-run：run と同じ検証だけをし、何も実行せず記録も作らずに、段の並びを出す
+function cmdDryRun(yamlPath: string): number {
   if (!existsSync(yamlPath)) throw new UsageError(`YAMLが見つかりません: ${yamlPath}`);
   const workflow = parseWorkflow(readFileSync(yamlPath, "utf8"));
-  console.log(`[check] ${workflow.name}：誤りはありません。段は${workflow.steps.length}つです（何も実行していません）`);
+  console.log(`[dry-run] ${workflow.name}：誤りはありません。段は${workflow.steps.length}つです（何も実行していません）`);
   workflow.steps.forEach((step, i) => {
     const parts = [`${i + 1}. ${step.id}`, step.kind];
     if (step.when !== undefined) parts.push(`条件 ${step.when}`);
@@ -1143,8 +1143,7 @@ function cmdLogs(runId: string, stepId: string | undefined, runsDir: string): nu
 }
 
 const USAGE = `使い方:
-  bun run.ts check <yaml>
-  bun run.ts run <yaml> [--runs-dir <dir>]
+  bun run.ts run <yaml> [--dry-run] [--runs-dir <dir>]
   bun run.ts resume <run-id> [--runs-dir <dir>]
   bun run.ts approve <run-id> [--runs-dir <dir>]
   bun run.ts status [--runs-dir <dir>]
@@ -1159,17 +1158,17 @@ async function main(argv: string[]): Promise<number> {
     runsDir = resolve(args[flag + 1]!);
     args.splice(flag, 2);
   }
+  const dryRunFlag = args.indexOf("--dry-run");
+  if (dryRunFlag >= 0) args.splice(dryRunFlag, 1);
   const [command, ...rest] = args;
+  if (dryRunFlag >= 0 && command !== "run") throw new UsageError("--dry-run は run にだけ付けられます");
   const need = (n: number) => {
     if (rest.length < n) throw new UsageError(USAGE);
   };
   switch (command) {
-    case "check":
-      need(1);
-      return cmdCheck(rest[0]!);
     case "run":
       need(1);
-      return cmdRun(rest[0]!, runsDir);
+      return dryRunFlag >= 0 ? cmdDryRun(rest[0]!) : cmdRun(rest[0]!, runsDir);
     case "resume":
       need(1);
       return cmdResume(rest[0]!, runsDir);
