@@ -39,9 +39,9 @@ claude plugin validate .
 bun run verify
 ```
 
-テストは`claude -p`の代わりに[tests/fake-claude.ts](tests/fake-claude.ts)を使う。偽の`claude`は、`responses.json`の返事を順に返し、返事より多く呼ばれると終了コード99で失敗する。`result`の行を出さない、出力の前に待つ、も選べる。
+テストは`claude -p`の代わりに[tests/support/fake-claude.ts](tests/support/fake-claude.ts)を使う。偽の`claude`は、`responses.json`の返事を順に返し、返事より多く呼ばれると終了コード99で失敗する。`result`の行を出さない、出力の前に待つ、も選べる。
 
-テストは`docs/spec.md`の約束ごとに1つ置き、`describe`は仕様の節に合わせる。同じ約束を確かめるテストは足さない。ランナーは環境変数`STATEWORKFLOW_CLAUDE`で呼ぶ実行ファイルを差し替えられる。
+`tests/cli`のテストは`docs/spec.md`の約束ごとに1つ置き、ファイルと`describe`は仕様の節に合わせる。作業フォルダとランナーの呼び出しは[tests/support/harness.ts](tests/support/harness.ts)にまとめる。同じ約束を確かめるテストは足さない。ランナーは環境変数`STATEWORKFLOW_CLAUDE`で呼ぶ実行ファイルを差し替えられる。
 
 `skills/stateworkflow/`は、kotoの`plugin/skills/<名前>/`にそのままコピーできる形に保つ。保守する人向けの記述は、このREADMEと`docs/`に置き、スキルのフォルダには入れない。
 

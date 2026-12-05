@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { evalWhen, parseWhen } from "../skills/stateworkflow/scripts/run.ts";
+import { evalWhen, parseWhen } from "../../skills/stateworkflow/scripts/run.ts";
 
 // 前の段の値（AI の文章など）は、式の形を変えない。どんな文でも1つの値として比べられるだけである。
 describe("when の式：前の段の値", () => {

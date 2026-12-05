@@ -29,22 +29,22 @@ description: stateworkflow のランナーが「同じ段のプロセスを同�
 bun run verify
 ```
 
-中身は `verification/check.sh`。`mise.toml` で固定した Java 21 と TLA+ tools 1.7.4 で、`verification/StepLaunch.tla` を10の設定で TLC にかける。10秒ほどで終わる。
+中身は `verification/check.sh`。`mise.toml` で固定した Java 21 と TLA+ tools 1.7.4 で、`verification/StepLaunch.tla` を8つの場合で TLC にかける。設定ファイルは置かず、`check.sh` が、今のコードの定数（`current`）と、その定数を1つ変えた表から作る。10秒ほどで終わる。
 
-| 設定 | 表すもの | 期待 |
-|---|---|---|
-| `current.cfg` | 今のコード | 通る |
-| `before-child-lock.cfg` | child.lock を入れる前のコード（51f12bc） | `NoDoubleRun` が破れる |
-| `no-child-lock-check.cfg` | resume が child.lock を見ない | `NoDoubleRun` が破れる |
-| `no-inherit.cfg` | 子に child.lock の fd を渡さない | `NoDoubleRun` が破れる |
-| `no-pgid-check.cfg` | resume が pgid を見ず、スクリプトが fd 3 を閉じる | `NoDoubleRun` が破れる |
-| `drops-fd.cfg` | 今のコードで、スクリプトが fd 3 を閉じる | `NoDoubleRun` が破れる（docs/spec.md に書いた限界） |
-| `first-member-only.cfg` | resume がまとまりの最初の段しか見ない | `NoDoubleRun` が破れる |
-| `retry-after-members.cfg` | 戻る予定を、失敗と同じ保存でなく、中の段を待ち終えてから書く（0.2.0 の作業途中のコード） | `RetryNotLost` が破れる |
-| `wait-in-memory.cfg` | 戻る予定を `applyRetry` で消し、待ちをメモリの中だけで行う | `WaitNotLost` が破れる |
-| `start-after-settled.cfg` | 中の段が起動の前に失敗し、まとまりの結果を書いたあとも、残りの中の段を始める（0.2.0 の作業途中のコード） | `RetryNotLost` が破れる |
+| 場合 | 変える定数 | 表すもの | 期待 |
+|---|---|---|---|
+| `current` | なし | 今のコード | 通る |
+| `no-inherit` | `InheritLock` | 子に child.lock の fd を渡さない | `NoDoubleRun` が破れる |
+| `no-child-lock-check` | `CheckChildLock` | resume が child.lock を見ない | `NoDoubleRun` が破れる |
+| `first-member-only` | `CheckEveryMember` | resume がまとまりの最初の段しか見ない | `NoDoubleRun` が破れる |
+| `retry-after-members` | `SaveRetryWithFailure` | 戻る予定を、失敗と同じ保存でなく、中の段を待ち終えてから書く | `RetryNotLost` が破れる |
+| `start-after-settled` | `SkipAfterSettled` | 中の段が起動の前に失敗し、まとまりの結果を書いたあとも、残りの中の段を始める | `RetryNotLost` が破れる |
+| `wait-in-memory` | `KeepNextUntilWaited` | 戻る予定を `applyRetry` で消し、待ちをメモリの中だけで行う | `WaitNotLost` が破れる |
+| `drops-fd` | `ScriptMayDropFd` | 今のコードで、スクリプトが fd 3 を閉じる | `NoDoubleRun` が破れる（docs/spec.md に書いた限界） |
 
-すべて期待どおりなら `ok` が10行出て終了コード0。違えば `NG` の行と TLC の出力が出る。`VERBOSE=1 bun run verify` ですべての出力が出る。
+`CheckPgid`（resume が保存した pgid のグループを見る）を外した場合は表に無い。スクリプトが fd 3 を保てば child.lock だけで守れて通り、fd 3 を閉じれば pgid を見ても `drops-fd` と同じく破れるので、この性質では違いが出ない。pgid の確認は、fd 3 を閉じたスクリプトについて、pgid を保存したあとの再開で二重起動を防ぎ、破れる場面を起動から保存までの間に狭める。
+
+すべて期待どおりなら `ok` が8行出て終了コード0。違えば `NG` の行と TLC の出力が出る。`VERBOSE=1 bun run verify` ですべての出力が出る。
 
 初めて動かすときは、このリポジトリの `mise.toml` を信頼して道具を入れる（`mise trust` は、このファイルだけを信頼する）。信頼していないと `mise where` で落ち、`ok` も `NG` も出ない。
 
@@ -59,7 +59,7 @@ mise install
 同じ場面を実際のプロセスで確かめるテストもある。モデルと合わせて動かす。
 
 ```bash
-bun test tests -t "再開と同時実行|parallel|on_fail|段の移り方"
+bun test tests/cli/resume.test.ts tests/cli/parallel.test.ts tests/cli/on-fail.test.ts tests/unit/transitions.test.ts
 ```
 
 ## 結果の読み方
@@ -70,7 +70,7 @@ TLC の出力（反例の手順や、通ったときの状態）は、`/koto:sta
 
 1. 反例の各手順を、下の対応表でコードの行に置き換える。
 2. その順序がコードで起こりうるかを確かめる。JS の同期の処理の間でも `kill -9` は届くので、「同期だから割り込まれない」は理由にならない。
-3. 起こりうるなら本当の不具合である。再現できるなら、`tests/run.test.ts` の「再開と同時実行」か「parallel」にテストを足してから直す。モデルや性質を弱めて通さない。
+3. 起こりうるなら本当の不具合である。再現できるなら、`tests/cli/resume.test.ts` か `tests/cli/parallel.test.ts` にテストを足してから直す。モデルや性質を弱めて通さない。
 4. 起こりえないなら、モデルがコードとずれている。モデルを直し、なぜずれたかを書く。
 
 ## モデルとコードの対応
@@ -102,10 +102,10 @@ TLC の出力（反例の手順や、通ったときの状態）は、`/koto:sta
 
 ## 前提と対象外
 
-- `flock` の排他性と、プロセスが死ぬと OS がその fd を閉じることは、OS を信じる。実際の動きは `tests/run.test.ts` の実プロセスのテストで確かめている。
+- `flock` の排他性と、プロセスが死ぬと OS がその fd を閉じることは、OS を信じる。実際の動きは `tests/cli/resume.test.ts` と `tests/cli/parallel.test.ts` の実プロセスのテストで確かめている。
 - 段の中身は「子のグループが生きている・終わる」だけにした。script と agent は区別しない（どちらも `spawnStep` を通る）。戻り先の段は、動かすことと成功の保存を1つの手順にした（中の起動は上の性質1と同じ作りなので、性質2・3には要らない）。そのため、戻り先の段の二重起動は性質1の対象外である。
-- 待ちは「待ち終えた」という1つの出来事にした。指定の秒数を実際に待つことと、Ctrl-C のあとに残りの時間だけ待つことは、`tests/run.test.ts` の on_fail のテストで確かめる。待つ期限は時計の時刻（`wait_until`）で持つので、待っている間に時計を変えると待つ長さも変わる。これは確かめていない。
-- 状態を変える関数（「移り方」の節）がどう状態を変えるかは、モデルでは抽象した。中身は `tests/transitions.test.ts` が、ランダムなワークフローと成功・失敗の並びで確かめる（終わること、回数の上限、戻る範囲、gate の再承認、失敗の記録）。
+- 待ちは「待ち終えた」という1つの出来事にした。指定の秒数を実際に待つことと、Ctrl-C のあとに残りの時間だけ待つことは、`tests/cli/on-fail.test.ts` で確かめる。待つ期限は時計の時刻（`wait_until`）で持つので、待っている間に時計を変えると待つ長さも変わる。これは確かめていない。
+- 状態を変える関数（「移り方」の節）がどう状態を変えるかは、モデルでは抽象した。中身は `tests/unit/transitions.test.ts` が、ランダムなワークフローと成功・失敗の並びで確かめる（終わること、回数の上限、戻る範囲、gate の再承認、失敗の記録）。
 - `approve` は扱わない。承認は `approveGate` と `run.commit()` の1回で書き、出来事は `commit` が保存のあとに書く。
 - 電源断（書いた `state.json` が消える）は扱わない。
 - 段の状態は `pending`・`running`・`success`・`failure` だけを扱う。`cancelled`・`waiting` と、`gate`・Ctrl-C は扱わない（1回目の Ctrl-C は保存してから止まるので、再開の側からは強制終了と同じに見える）。まとまりの失敗で止めた中の段は、`ChildExit` で終わり `Finish` で結果が付く。
@@ -123,7 +123,7 @@ git log --oneline "$(git log -1 --format=%H -- .claude/skills/verify-step-launch
 ```
 
 1. 出たコミットの差分のうち、上の対応表の関数に触れるものを読む。
-2. 手順の順序、保存の位置、確認の条件が変わったなら、`StepLaunch.tla` の対応する手順を同じように変える。コードで分けられる手順は、モデルでも分ける。`current.cfg` は新しいコードを表す。壊した版の設定は「今のコードから仕組みを1つ外したもの」として保つので、新しいコードに合わせ直す。`before-child-lock.cfg` だけは 51f12bc のコードを表すので変えない。
+2. 手順の順序、保存の位置、確認の条件が変わったなら、`StepLaunch.tla` の対応する手順を同じように変える。コードで分けられる手順は、モデルでも分ける。`check.sh` の `current` は新しいコードを表す。壊した版は「今のコードから仕組みを1つ外したもの」なので、仕組みを足したら、定数を `StepLaunch.tla` と `current` に足し、それを外す行を表に足す。
 3. `bun run verify` を実行し、上の「結果の読み方」に従う。
 4. 検証やテストで性質が破れ、コードを差し戻すなら、モデルの変更も戻し、「確かめた日」は変えない。
 5. モデルがコードを表していると確かめたら、このファイルの下の「確かめた日」を書き換え、コードの変更と同じコミットに入れる。これで同期コミットが進む。確かめていないのに書き換えない。

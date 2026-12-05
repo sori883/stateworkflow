@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { applyRetry, beginAttempt, finishRetry, retryWaitMs, settle, skipStep } from "../skills/stateworkflow/scripts/run.ts";
+import { applyRetry, beginAttempt, finishRetry, retryWaitMs, settle, skipStep } from "../../skills/stateworkflow/scripts/run.ts";
 
 // 段の移り方の関数を、ランダムなワークフローと、段ごとの成功・失敗のランダムな並びで確かめる。
 // 子プロセスも保存も使わず、execute・attempt・runParallel と同じ順に関数を呼ぶ。

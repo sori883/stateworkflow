@@ -10,7 +10,8 @@
 |---|---|
 | `skills/stateworkflow/SKILL.md` | スキルの本文。YAMLを書く・直す、`run.ts`で実行・再開・確認する案内 |
 | `skills/stateworkflow/scripts/run.ts` | ランナー。外部依存なしのBunのTypeScript |
-| `tests/` | ランナーのテスト。`bun test tests` |
+| `tests/` | ランナーのテスト。`bun test tests`。`tests/cli`はランナーを本物のプロセスで動かして仕様の約束を確かめ、`tests/unit`は純粋な関数をランダムな入力で確かめる。`tests/support`は両方の道具 |
+| `verification/` | 形式検証。`bun run verify` |
 | `package.json`・`tsconfig.json` | 開発用。型チェックの`typescript`と`@types/bun`だけを持つ。配布するスキルは使わない |
 | `.claude-plugin/plugin.json` | リポジトリをプラグインとして読み込むための定義 |
 
@@ -209,7 +210,7 @@ steps:
 
 `resume <run-id>`は、保存したYAMLの写しを使って、止まった段から実行する。元のYAML（`state.json`の`workflow_path`）の中身が写しと違えば、注意を出し、`workflow_changed`の出来事を記録する。写しで続けるのは、途中で段の並びが変わると、記録と合わなくなるため。`success`と`skipped`の段は実行しない。止まった段（`failure`・`cancelled`）は回数を1つ進めてやり直す。`waiting`の段で`resume`したときは、`gate`をもう一度評価する。`state.next`があれば、止まった段からではなく、戻る予定から続ける。`parallel`のまとまりでは、`success`と`skipped`の中の段を残し、それ以外だけを動かす。
 
-形式検証：`verification/StepLaunch.tla`は、`parallel`の中の段を2つ持つまとまりと`on_fail`の戻り先で、起動・保存・強制終了・再開のすべての順序を調べ、「同じ段のプロセスが同時に2つ動かない」「戻れる失敗のあと、戻り先より先に失敗した段をやり直さない」「戻ると決めたら、待ち終える前に戻り先を動かさない」を確かめる（`bun run verify`）。移り方の関数は`tests/transitions.test.ts`が、ランダムなワークフローと成功・失敗の並びで確かめる。
+形式検証：`verification/StepLaunch.tla`は、`parallel`の中の段を2つ持つまとまりと`on_fail`の戻り先で、起動・保存・強制終了・再開のすべての順序を調べ、「同じ段のプロセスが同時に2つ動かない」「戻れる失敗のあと、戻り先より先に失敗した段をやり直さない」「戻ると決めたら、待ち終える前に戻り先を動かさない」を確かめる（`bun run verify`）。移り方の関数は`tests/unit/transitions.test.ts`が、ランダムなワークフローと成功・失敗の並びで確かめる。
 
 ## 記録
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { maskText, redactValue } from "../skills/stateworkflow/scripts/run.ts";
+import { maskText, redactValue } from "../../skills/stateworkflow/scripts/run.ts";
 
 // 伏せる値を、ランダムな値と、それを埋め込んだランダムな文やJSONで確かめる。
 // 伏せた結果の "***" から秘密の値が作られないよう、秘密の値には "*" を含めない（実際のトークンにも無い）。
