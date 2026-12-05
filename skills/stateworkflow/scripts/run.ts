@@ -1026,6 +1026,29 @@ async function cmdRun(yamlPath: string, runsDir: string): Promise<number> {
   }
 }
 
+// run と同じ検証だけをし、何も実行せず記録も作らずに、段の並びを出す
+function cmdCheck(yamlPath: string): number {
+  if (!existsSync(yamlPath)) throw new UsageError(`YAMLが見つかりません: ${yamlPath}`);
+  const workflow = parseWorkflow(readFileSync(yamlPath, "utf8"));
+  console.log(`[check] ${workflow.name}：誤りはありません。段は${workflow.steps.length}つです（何も実行していません）`);
+  workflow.steps.forEach((step, i) => {
+    const parts = [`${i + 1}. ${step.id}`, step.kind];
+    if (step.when !== undefined) parts.push(`条件 ${step.when}`);
+    if (step.kind === "agent") {
+      const a = step.agent;
+      parts.push(`道具 ${a.allowed_tools === undefined ? "既定" : a.allowed_tools.length === 0 ? "なし" : a.allowed_tools.join(", ")}`);
+      parts.push(`予算 ${a.max_budget_usd === undefined ? "上限なし" : `$${a.max_budget_usd}`}`);
+      if (a.schema !== undefined) parts.push("返事 schema");
+    }
+    if (step.kind === "script" && Object.keys(step.env).length > 0) parts.push(`env ${Object.keys(step.env).join(", ")}`);
+    if (step.kind !== "gate") parts.push(`時間 ${step.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES}分`);
+    if (step.on_fail !== undefined) parts.push(`失敗したら ${step.on_fail} へ戻る（${step.max_retries}回まで）`);
+    if (step.kind === "gate") parts.push(`「${step.gate.trim().replace(/\s*\n\s*/g, " ")}」`);
+    console.log(`  ${parts.join("  ")}`);
+  });
+  return EXIT.success;
+}
+
 // resume と approve は、実行を始めたときのYAMLの写しで続ける（途中で段の並びが変わると、記録と合わなくなる）。
 // 元のYAMLを直してから resume すると、直したつもりで古い中身が動くので、食い違いを知らせる。
 function warnIfWorkflowChanged(run: Run): void {
@@ -1120,6 +1143,7 @@ function cmdLogs(runId: string, stepId: string | undefined, runsDir: string): nu
 }
 
 const USAGE = `使い方:
+  bun run.ts check <yaml>
   bun run.ts run <yaml> [--runs-dir <dir>]
   bun run.ts resume <run-id> [--runs-dir <dir>]
   bun run.ts approve <run-id> [--runs-dir <dir>]
@@ -1140,6 +1164,9 @@ async function main(argv: string[]): Promise<number> {
     if (rest.length < n) throw new UsageError(USAGE);
   };
   switch (command) {
+    case "check":
+      need(1);
+      return cmdCheck(rest[0]!);
     case "run":
       need(1);
       return cmdRun(rest[0]!, runsDir);

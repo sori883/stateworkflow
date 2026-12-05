@@ -1,6 +1,6 @@
 ---
 name: stateworkflow
-description: スクリプトを呼ぶ段とAI（claude -p）を呼ぶ段が混ざった運用作業を、YAMLに書いた順に外部のランナーで決定論的に実行する。利用者と一緒にワークフローのYAMLを書く・直すとき、run.tsで実行・再開・承認・状態とログの確認をするときに使う。
+description: スクリプトを呼ぶ段とAI（claude -p）を呼ぶ段が混ざった運用作業を、YAMLに書いた順に外部のランナーで決定論的に実行する。手作業の運用手順をワークフローにしたいとき、利用者と一緒にYAMLを書く・直すとき、run.tsで実行・再開・承認・状態とログの確認をするときに使う。
 ---
 
 # stateworkflow
@@ -20,6 +20,7 @@ description: スクリプトを呼ぶ段とAI（claude -p）を呼ぶ段が混�
 
 | やること | コマンド |
 |---|---|
+| YAMLを実行せずに確かめる | `bun <このスキルのフォルダ>/scripts/run.ts check <yaml>` |
 | 実行を始める | `bun <このスキルのフォルダ>/scripts/run.ts run <yaml>` |
 | 止まった段から再開する | `bun <このスキルのフォルダ>/scripts/run.ts resume <run-id>` |
 | 承認待ちのgateを承認する | `bun <このスキルのフォルダ>/scripts/run.ts approve <run-id>` |
@@ -39,6 +40,8 @@ description: スクリプトを呼ぶ段とAI（claude -p）を呼ぶ段が混�
 `approve`は、利用者が承認したときだけ実行する。AIが自分で承認しない。
 
 ## YAMLの書き方
+
+利用者と新しくワークフローを作るとき、または手順の大きな組み替えをするときは、先にこのスキルのフォルダの`references/authoring.md`を読み、その手順で作る。この節は、項目の意味と書き方の決まりである。
 
 ```yaml
 name: weekly-dependency-update     # 英小文字・数字・ハイフン
@@ -60,6 +63,8 @@ steps:
   - id: risky
     agent:
       prompt: 差分にメジャーバージョンの更新が含まれるか判定する
+      allowed_tools: ["Bash(git diff:*)"]
+      max_budget_usd: 0.5
       schema: { type: object, properties: { major: { type: boolean } }, required: [major] }
   - id: approve
     when: "{{risky.major}}"
@@ -77,9 +82,9 @@ steps:
 | 段 | 項目 | 意味 |
 |---|---|---|
 | 共通 | `id` | 必須。英小文字・数字・ハイフン・アンダースコア。重複は不可 |
-| 共通 | `when` | 置き換えた結果が`true`なら実行、`false`なら飛ばす。それ以外なら失敗 |
+| 共通 | `when` | 置き換えた結果が`true`なら実行、`false`なら飛ばす。それ以外なら失敗。式（`!`や比較）は書けないので、要る向きの真偽値を前の段で出す |
 | 共通 | `on_fail` | 失敗したときに戻る段の`id`。その段自身か前の段 |
-| 共通 | `max_retries` | `on_fail`で戻る回数の上限。`on_fail`を書くなら必須 |
+| 共通 | `max_retries` | `on_fail`で戻る回数の上限。`on_fail`を書くなら必須。戻り先の段は、最初の1回と合わせて最大`1 + max_retries`回動く |
 | `script`・`agent` | `timeout_minutes` | この段の時間の上限（分）。省くと60分。超えると段のプロセスを止めて失敗にし、`on_fail`があれば戻る。上限は10080（7日） |
 | `script` | （本体） | シェルのコマンド。`bash -eo pipefail`で動く。`{{...}}`は書けない |
 | `script` | `env` | コマンドに渡す環境変数。値に`{{...}}`を書ける。名前は英字・数字・アンダースコア。`PATH`・`BASH_ENV`・`LD_*`など、動くコードを変える変数は書けない（`script`の本文で`export`する）。`{{...}}`の値は、`NODE_OPTIONS`・`GIT_*`・`*_PATH`など、プログラムが設定として読む変数には渡せない（`AI_RESULT`のような名前で渡す） |
@@ -116,13 +121,13 @@ steps:
 - 外部に何かをする段（PRを作る、タグを打つ、リリースする）は、もう一度動いても困らないように書く（すでにあれば何もしない、など）。`resume`は止まった段を最初からやり直すので、成功を保存する前に止まると同じ操作がもう一度起きる。
 - `script`の中でfd 3を閉じたり付け替えたり（`exec 3>...`）しない。ランナーが段のプロセスを見張るのに使う。
 - 人の確認が要る段は`gate`にする。人が見ていない実行（CI、定期実行）では、`gate`は待たずに承認待ちで止まり、終了コード3で終わる。
-- 書いたら、まず`run`を実行して検証の誤りが無いことを確かめる。誤りがあれば1段も動かずに終わる。
+- 書いたら`check`で確かめる。`check`は段を実行せず、誤りか段の並びを出す。並びを利用者に見せてから`run`する。
 
 ### スクリプトから使える仕組み
 
 | 仕組み | 使い方 |
 |---|---|
-| `$STATEWORKFLOW_OUTPUT` | `key=value`、または`key<<EOF`〜`EOF`の複数行を書くと、後の段から`{{id.outputs.key}}`で読める |
+| `$STATEWORKFLOW_OUTPUT` | `key=value`、または`key<<EOF`〜`EOF`の複数行を書くと、後の段から`{{id.outputs.key}}`で読める。複数行の区切りは`EOF`でなくてもよく、その語だけの行で値が終わるので、値に出てこない語にする |
 | `$STATEWORKFLOW_STEP_SUMMARY` | Markdownを書くと、実行の`summary.md`にまとまる |
 | `::add-mask::<値>` | 標準出力にこの行を出すと、その値を以後のログで`***`にする |
 

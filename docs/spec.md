@@ -17,6 +17,7 @@
 ## コマンド
 
 ```text
+bun run.ts check <yaml>
 bun run.ts run <yaml> [--runs-dir <dir>]
 bun run.ts resume <run-id> [--runs-dir <dir>]
 bun run.ts approve <run-id> [--runs-dir <dir>]
@@ -103,6 +104,8 @@ steps:
 ## 実行前の検証
 
 実行を始める前にYAML全体を確かめ、誤りがあれば1段も動かさずに終了コード2で終わる。
+
+`check`は同じ検証だけをして、段の並び（種類、条件、AIの道具と予算、時間の上限、戻り先、gateの文）を出す。段を実行せず、実行の記録も作らない。誤りが無ければ終了コード0、あれば2で終わる。YAMLを書く途中で何度でも確かめるために使う。
 
 - `name`と`steps`がある。`steps`が1段以上ある。
 - 各段が`script`・`agent`・`gate`のちょうど1つを持つ。知らない項目が無い。
