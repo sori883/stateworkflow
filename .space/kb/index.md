@@ -2,8 +2,8 @@
 
 # 判断（Decision）
 
-* [並列・サブワークフロー・worktree隔離・claude以外のAIは最初は作らない](decisions/defer-parallel-and-subworkflows.md) - 最小形はscript・agent・gateとwhen・on_failだけにし、残りは2〜3回運用してから判断する
-* [段の進行はランナーがコードで決め、AIは段の中だけで働く](decisions/runner-owns-step-progression.md) - 次の段はYAMLとコードで決め、AIの段は毎回新しいclaude -pで動かし、分岐はjson-schemaの出力をコードで判定する
+* [並列は読むだけの段の fail-fast だけにし、サブワークフローとworktree隔離は作らない](decisions/defer-parallel-and-subworkflows.md) - 0.2.0で並列（parallel）とclaude以外のAI（agent.command）を入れた。並列は中にscriptと読むだけのclaudeの段だけを置き、1つ失敗したら全部止める形に限る。サブワークフロー・worktree隔離・needs・Mapは作らない
+* [段の進行はランナーがコードで決め、AIは段の中だけで働く](decisions/runner-owns-step-progression.md) - 次の段はYAMLとコードで決め、AIの段は毎回新しいセッション（claude -pかagent.commandのCLI）で動かし、分岐はschemaに合うJSONの出力をコードで判定する
 
 # 制約（Constraint）
 

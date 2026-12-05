@@ -1,17 +1,27 @@
 ---
 name: verify-step-launch
-description: stateworkflow のランナーが「同じ段のプロセスを同時に2つ動かさない」ことを、TLA+ のモデル検査で確かめる。skills/stateworkflow/scripts/run.ts の withRun・spawnStep・supervise・execute・acquireLock・tryLock・isLocked、または state.json・lock・child.lock・pgid・resume・approve・kill -9 の扱いを変えるとき、変えたあと、そのレビューのときに使う。
+description: stateworkflow のランナーが「同じ段のプロセスを同時に2つ動かさない」「戻れる失敗のあと、落ちても戻り先より先に失敗した段をやり直さない」「落ちても待ち終える前に戻り先を動かさない」ことを、TLA+ のモデル検査で確かめる。skills/stateworkflow/scripts/run.ts の withRun・spawnStep・supervise・execute・attempt・settleStep・runParallel・Run.commit・「移り方」の節の関数（beginAttempt・settle・applyRetry・finishRetry・approveGate）・stopStep・onInterrupt・acquireLock・tryLock・isLocked、または state.json・lock・child.lock・pgid・next・parallel・resume・approve・kill -9 の扱いを変えるとき、変えたあと、そのレビューのときに使う。
 ---
 
 # 段の起動と再開の形式検証
 
 ## 何を確かめるか
 
-**性質**：同じ段のプロセスグループが同時に2つ動かない（`NoDoubleRun`）。
+**性質1**：同じ段のプロセスグループが同時に2つ動かない（`NoDoubleRun`）。`parallel` の中の段どうしは同時に動いてよく、中の段ごとに確かめる。
 
 **破れたときの損害**：ランナーが `kill -9` などで死んだあと `resume` すると、前の子がまだ動いているのに同じ段をもう一度起動する。デプロイやリリースの段が二重に走る。
 
-テストでは、ランナーが死ぬ瞬間を選べないので届かない。モデルは、ランナー3つ（`run` と2回の `resume`）、試行3回までで、手順のすべての順序と、どの手順の間でもランナーが死ぬ場合を調べる。
+**性質2**：戻れる失敗（`on_fail` があり、回数が残っている）が起きたら、ランナーがどこで死んでも、戻り先を動かす前に失敗した段をやり直さない（`RetryNotLost`）。
+
+**破れたときの損害**：「直す段に戻ってからデプロイをやり直す」はずが、`resume` で直す段を通らずにデプロイの段だけがもう一度走る。
+
+**性質3**：`on_fail` で戻ると決めたら、ランナーがどこで死んでも、待ち終える前に戻り先を動かさない（`WaitNotLost`）。
+
+**破れたときの損害**：レート制限などで待つはずの再試行が、`resume` で待たずに走る。
+
+性質2と3は、保存の形で守る。失敗した段の結果と戻る予定（`state.next`）を1回の `run.commit()` で書き、戻る予定は待ち終えるまで消さない。
+
+テストでは、ランナーが死ぬ瞬間を選べないので届かない。モデルは、ランナー3つ（`run` と2回の `resume`）、中に2段を持つ `parallel` のまとまり1つと、その `on_fail` の戻り先、中の段ごとに試行3回まで、戻るのは1回まで、で、手順のすべての順序と、どの手順の間でもランナーが死ぬ場合を調べる。中の段が1つなら、ふつうの段と同じである。
 
 ## 実行
 
@@ -19,18 +29,22 @@ description: stateworkflow のランナーが「同じ段のプロセスを同�
 bun run verify
 ```
 
-中身は `verification/check.sh`。`mise.toml` で固定した Java 21 と TLA+ tools 1.7.4 で、`verification/StepLaunch.tla` を6つの設定で TLC にかける。数秒で終わる。
+中身は `verification/check.sh`。`mise.toml` で固定した Java 21 と TLA+ tools 1.7.4 で、`verification/StepLaunch.tla` を10の設定で TLC にかける。10秒ほどで終わる。
 
 | 設定 | 表すもの | 期待 |
 |---|---|---|
 | `current.cfg` | 今のコード | 通る |
-| `before-child-lock.cfg` | child.lock を入れる前のコード（51f12bc） | 破れる |
-| `no-child-lock-check.cfg` | resume が child.lock を見ない | 破れる |
-| `no-inherit.cfg` | 子に child.lock の fd を渡さない | 破れる |
-| `no-pgid-check.cfg` | resume が pgid を見ず、スクリプトが fd 3 を閉じる | 破れる |
-| `drops-fd.cfg` | 今のコードで、スクリプトが fd 3 を閉じる | 破れる（docs/spec.md に書いた限界） |
+| `before-child-lock.cfg` | child.lock を入れる前のコード（51f12bc） | `NoDoubleRun` が破れる |
+| `no-child-lock-check.cfg` | resume が child.lock を見ない | `NoDoubleRun` が破れる |
+| `no-inherit.cfg` | 子に child.lock の fd を渡さない | `NoDoubleRun` が破れる |
+| `no-pgid-check.cfg` | resume が pgid を見ず、スクリプトが fd 3 を閉じる | `NoDoubleRun` が破れる |
+| `drops-fd.cfg` | 今のコードで、スクリプトが fd 3 を閉じる | `NoDoubleRun` が破れる（docs/spec.md に書いた限界） |
+| `first-member-only.cfg` | resume がまとまりの最初の段しか見ない | `NoDoubleRun` が破れる |
+| `retry-after-members.cfg` | 戻る予定を、失敗と同じ保存でなく、中の段を待ち終えてから書く（0.2.0 の作業途中のコード） | `RetryNotLost` が破れる |
+| `wait-in-memory.cfg` | 戻る予定を `applyRetry` で消し、待ちをメモリの中だけで行う | `WaitNotLost` が破れる |
+| `start-after-settled.cfg` | 中の段が起動の前に失敗し、まとまりの結果を書いたあとも、残りの中の段を始める（0.2.0 の作業途中のコード） | `RetryNotLost` が破れる |
 
-すべて期待どおりなら `ok` が6行出て終了コード0。違えば `NG` の行と TLC の出力が出る。`VERBOSE=1 bun run verify` ですべての出力が出る。
+すべて期待どおりなら `ok` が10行出て終了コード0。違えば `NG` の行と TLC の出力が出る。`VERBOSE=1 bun run verify` ですべての出力が出る。
 
 初めて動かすときは、このリポジトリの `mise.toml` を信頼して道具を入れる（`mise trust` は、このファイルだけを信頼する）。信頼していないと `mise where` で落ち、`ok` も `NG` も出ない。
 
@@ -45,7 +59,7 @@ mise install
 同じ場面を実際のプロセスで確かめるテストもある。モデルと合わせて動かす。
 
 ```bash
-bun test tests -t 再開と同時実行
+bun test tests -t "再開と同時実行|parallel|on_fail|段の移り方"
 ```
 
 ## 結果の読み方
@@ -56,7 +70,7 @@ TLC の出力（反例の手順や、通ったときの状態）は、`/koto:sta
 
 1. 反例の各手順を、下の対応表でコードの行に置き換える。
 2. その順序がコードで起こりうるかを確かめる。JS の同期の処理の間でも `kill -9` は届くので、「同期だから割り込まれない」は理由にならない。
-3. 起こりうるなら本当の不具合である。再現できるなら、`tests/run.test.ts` の「再開と同時実行」にテストを足してから直す。モデルや性質を弱めて通さない。
+3. 起こりうるなら本当の不具合である。再現できるなら、`tests/run.test.ts` の「再開と同時実行」か「parallel」にテストを足してから直す。モデルや性質を弱めて通さない。
 4. 起こりえないなら、モデルがコードとずれている。モデルを直し、なぜずれたかを書く。
 
 ## モデルとコードの対応
@@ -66,28 +80,37 @@ TLC の出力（反例の手順や、通ったときの状態）は、`/koto:sta
 | モデルの手順 | コード |
 |---|---|
 | `Acquire` | `withRun` の `acquireLock` と `loadRun`（`cmdRun` も同じ `acquireLock`） |
-| `Check` | `withRun` の段ごとの確認（`signalGroup(st.pgid, 0)` と `isLocked(childLock)`） |
-| `Start` | `execute` の `st.attempt++`・`st.status = "running"`・`run.save()` |
+| `Check` | `withRun` の、`state.steps` のすべての段（中の段を含む）の確認（`signalGroup(st.pgid, 0)` と `isLocked(childLock)`） |
+| `Decide` | `execute` のループの頭（`state.next` の有無、`cursor` の段）と、`runParallel` の `todo`（`success`・`skipped` でない中の段） |
+| `Start` | `attempt` の `beginAttempt`・`run.commit()` |
 | `TakeLock` | `spawnStep` の `tryLock(join(dir, CHILD_LOCK), LOCK_EX)` |
-| `Spawn` | `spawnStep` の `Bun.spawn`（`stdio` の4番目が子の fd 3）と `supervise` の `st.pgid = proc.pid` |
+| `Spawn` | `spawnStep` の `Bun.spawn`（`stdio` の4番目が子の fd 3） |
 | `CloseLock` | `spawnStep` の `finally` の `closeSync(fd)` |
-| `SavePgid` | `supervise` の `run.save()` |
-| `Finish` | `supervise` の `finally` で `pgid` を外し、`execute` が `success` を保存する |
+| `SavePgid` | `supervise` の `st.pgid = proc.pid`・`run.commit()`。中の段は同期の処理だけで起動まで進むので、次の中の段の `Start` はこのあと |
+| `FailEarly` | `attempt` で、`beginAttempt` のあと起動の前に失敗する（`whenResult` の誤り）。`settleStep` と `runParallel` の `settleGroup` を1回の `run.commit()` で書き、`runParallel` は `settled` を見て残りの中の段を始めない |
+| `Finish` | `supervise` の `finally` で `pgid` を外し、`attempt` の `settleStep` と `run.commit()`。中の段が戻れる失敗なら、`runParallel` の `settleGroup` がまとまりの `settle`（失敗・回数・`state.next`）を同じ `commit` に入れる |
+| `GroupDone` | `runParallel` が中の段をすべて待ち終える（`stopStep` で止めた段も） |
+| `Apply` | `execute` の `applyRetry`・`run.commit()`。`state.next` は残す |
+| `WaitDone` | `execute` が `state.next.wait_until` まで待ち、`finishRetry`・`run.commit()` |
+| `RunTarget` | 戻り先の段を動かし、成功を保存して `cursor` を進める |
 | `Release` | `withRun` の `finally` の `release()` |
 | `Crash` | ランナーが `kill -9` で死ぬ。OS がランナーの持つ `lock` と `child.lock` の fd を閉じる |
-| `ChildExit` | 子のプロセスグループが終わる |
+| `ChildExit` | 子のプロセスグループが終わる（まとまりの失敗で `stopStep` が止めた場合も含む） |
 | `DropFd` | 段のスクリプトが fd 3 を閉じる・付け替える |
 
-定数 `InheritLock`・`CheckChildLock`・`CheckPgid` は、コードの仕組みがあるかどうかを表す。今のコードはすべて `TRUE`。
+定数 `InheritLock`・`CheckChildLock`・`CheckPgid`・`CheckEveryMember`・`SaveRetryWithFailure`・`KeepNextUntilWaited`・`SkipAfterSettled` は、コードの仕組みがあるかどうかを表す。今のコードはすべて `TRUE`。
 
 ## 前提と対象外
 
 - `flock` の排他性と、プロセスが死ぬと OS がその fd を閉じることは、OS を信じる。実際の動きは `tests/run.test.ts` の実プロセスのテストで確かめている。
-- 段は1つ。段の中身は「子のグループが生きている・終わる」だけにした。script と agent は区別しない（どちらも `spawnStep` を通る）。
+- 段の中身は「子のグループが生きている・終わる」だけにした。script と agent は区別しない（どちらも `spawnStep` を通る）。戻り先の段は、動かすことと成功の保存を1つの手順にした（中の起動は上の性質1と同じ作りなので、性質2・3には要らない）。そのため、戻り先の段の二重起動は性質1の対象外である。
+- 待ちは「待ち終えた」という1つの出来事にした。指定の秒数を実際に待つことと、Ctrl-C のあとに残りの時間だけ待つことは、`tests/run.test.ts` の on_fail のテストで確かめる。待つ期限は時計の時刻（`wait_until`）で持つので、待っている間に時計を変えると待つ長さも変わる。これは確かめていない。
+- 状態を変える関数（「移り方」の節）がどう状態を変えるかは、モデルでは抽象した。中身は `tests/transitions.test.ts` が、ランダムなワークフローと成功・失敗の並びで確かめる（終わること、回数の上限、戻る範囲、gate の再承認、失敗の記録）。
+- `approve` は扱わない。承認は `approveGate` と `run.commit()` の1回で書き、出来事は `commit` が保存のあとに書く。
 - 電源断（書いた `state.json` が消える）は扱わない。
-- 段の状態は `pending`・`running`・`success` だけを扱う。`failure`・`cancelled`・`waiting` と、`on_fail`・`gate`・`approve` の承認・Ctrl-C は扱わない。ランナーが `pgid` を保存する前に死んだ段は、必ず `running` のまま残る。
+- 段の状態は `pending`・`running`・`success`・`failure` だけを扱う。`cancelled`・`waiting` と、`gate`・Ctrl-C は扱わない（1回目の Ctrl-C は保存してから止まるので、再開の側からは強制終了と同じに見える）。まとまりの失敗で止めた中の段は、`ChildExit` で終わり `Finish` で結果が付く。
 - 段の中身が外部に何かをする操作が一度だけ起きることは、ランナーの保証の外である（docs/spec.md「再開」）。
-- 通ったのは、ランナー3つ・試行3回までのモデルについてであって、run.ts 全体についてではない。
+- 通ったのは、上の大きさのモデルについてであって、run.ts 全体についてではない。
 
 ## コードが変わったとき
 
@@ -107,4 +130,4 @@ git log --oneline "$(git log -1 --format=%H -- .claude/skills/verify-step-launch
 
 対応表に無い関数だけが変わったなら、モデルは変えなくてよい。
 
-確かめた日：2026-12-05（child.lock を入れた変更で）
+確かめた日：2026-12-06（保存を run.commit に集め、戻る予定を state.next にし、起動の前の失敗のあとに中の段を始めない変更で）

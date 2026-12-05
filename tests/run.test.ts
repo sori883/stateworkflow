@@ -100,6 +100,22 @@ describe("実行前の検証", () => {
     ["処理系が読む env に {{...}} の値", `steps:\n  - id: a\n    script: echo x\n  - id: b\n    script: node -e 1\n    env: { NODE_OPTIONS: "{{a.stdout}}" }`, "env の NODE_OPTIONS に {{...}} の値は渡せません"],
     ["env の名前の形", `steps:\n  - id: a\n    script: "true"\n    env: { "BASH_FUNC_echo%%": "() { :; }" }`, "env の名前は英字"],
     ["on_fail に max_retries が無い", `steps:\n  - id: a\n    script: "true"\n    on_fail: a`, "max_retries"],
+    ["when の式の誤り", `steps:\n  - id: a\n    when: "true &&"\n    script: "true"`, "when の式が読めません: 式が途中で終わっています"],
+    ["on_fail の無い retry_wait_seconds", `steps:\n  - id: a\n    script: "true"\n    retry_wait_seconds: 1`, "retry_wait_seconds は on_fail と一緒に"],
+    ["retry_backoff の範囲", `steps:\n  - id: a\n    script: "true"\n    on_fail: a\n    max_retries: 1\n    retry_wait_seconds: 1\n    retry_backoff: 20`, "retry_backoff は 1 以上 10 以下"],
+    ["command と claude の段の項目", `steps:\n  - id: a\n    agent: { prompt: p, command: codex exec -, allowed_tools: [Read] }`, "agent.allowed_tools は command と一緒に書けません"],
+    ["command に claude", `steps:\n  - id: a\n    agent: { prompt: p, command: "FOO=1 /usr/local/bin/claude -p" }`, "agent.command に claude は書けません"],
+    ["command の中の {{}}", `steps:\n  - id: a\n    script: echo x\n  - id: b\n    agent: { prompt: p, command: "codex exec {{a.stdout}}" }`, "agent.command には {{...}} を書けません"],
+    ["戻る範囲の外の {{failure:...}}", `steps:\n  - id: a\n    script: "true"\n    env: { X: "{{failure:c.output}}" }\n  - id: b\n    script: "true"\n  - id: c\n    script: "true"\n    on_fail: b\n    max_retries: 1`, "c の on_fail で戻る範囲（b から c の前まで）の段にだけ書けます"],
+    ["{{failure:...}} の項目", `steps:\n  - id: b\n    script: "true"\n    env: { X: "{{failure:c.stdout}}" }\n  - id: c\n    script: "true"\n    on_fail: b\n    max_retries: 1`, "の項目は output・error・count のどれか"],
+    ["parallel の中の gate", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n      - id: b\n        gate: ok`, "parallel の中に gate は置けません"],
+    ["parallel の中の command", `steps:\n  - id: g\n    parallel:\n      - id: a\n        agent: { prompt: p, command: codex exec - }`, "parallel の中に command の agent は置けません"],
+    ["parallel の中の書く AI", `steps:\n  - id: g\n    parallel:\n      - id: a\n        agent: { prompt: p, allowed_tools: [Read, Edit] }`, "allowed_tools を読むだけの道具（Read・Glob・Grep）で書いてください"],
+    ["parallel の中の on_fail", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n        on_fail: a\n        max_retries: 1`, "on_fail は parallel の中の段には書けません"],
+    ["parallel の中の段への on_fail", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n  - id: b\n    script: "true"\n    on_fail: a\n    max_retries: 1`, "on_fail の戻り先は"],
+    ["同じ parallel の中の参照", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n      - id: b\n        script: "true"\n        env: { X: "{{a.stdout}}" }`, "同じ parallel の中の段にはできません"],
+    ["parallel のまとまりの参照", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n  - id: b\n    script: "true"\n    env: { X: "{{g.stdout}}" }`, "parallel のまとまりの結果は参照できません"],
+    ["parallel の中と外で同じ id", `steps:\n  - id: g\n    parallel:\n      - id: a\n        script: "true"\n  - id: a\n    script: "true"`, "id が重複"],
     ["timeout_minutes の上限", `steps:\n  - id: a\n    script: "true"\n    timeout_minutes: 40000`, "timeout_minutes は 10080 以下の正の数"],
     ["schema の確かめられない書き方", `steps:\n  - id: a\n    agent:\n      prompt: p\n      schema: { type: object, properties: { n: { type: integer, minimum: 1 } } }`, ".properties.n.minimum はランナーが確かめられない書き方です"],
     ["schema の知らない type", `steps:\n  - id: a\n    agent:\n      prompt: p\n      schema: { type: obj }`, ".type は object"],
@@ -130,16 +146,33 @@ steps:
       max_budget_usd: 1
     on_fail: a
     max_retries: 2
+    retry_wait_seconds: 5
+    retry_backoff: 2
   - id: c
     gate: よいですか？
+  - id: d
+    agent:
+      prompt: p
+      command: codex exec -
+  - id: e
+    parallel:
+      - id: e1
+        script: "true"
+      - id: e2
+        agent: { prompt: p, allowed_tools: [Read, Grep] }
+    on_fail: a
+    max_retries: 1
 `,
     );
     const r = cli("run", "flow.yaml", "--dry-run");
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain("段は3つ");
+    expect(r.stdout).toContain("段は5つ");
     expect(r.stdout).toContain("2. b  agent  条件 {{a.outputs.go}}  道具 Read  予算 $1");
-    expect(r.stdout).toContain("失敗したら a へ戻る（2回まで）");
+    expect(r.stdout).toContain("失敗したら a へ戻る（2回まで、5秒から2倍ずつ待つ）");
     expect(r.stdout).toContain("3. c  gate");
+    expect(r.stdout).toContain("4. d  agent  command（権限はその CLI の設定に従う）");
+    expect(r.stdout).toContain("5. e  parallel  中の段 e1, e2 を同時に動かし、1つでも失敗したら全部止める");
+    expect(r.stdout).toContain("- e2  agent  道具 Read, Grep");
     expect(existsSync(join(work, "ran.txt"))).toBe(false);
     expect(calls()).toHaveLength(0);
     expect(existsSync(runsDir)).toBe(false);
@@ -264,6 +297,59 @@ steps:
   });
 });
 
+describe("agent 段の command", () => {
+  test("command を bash で動かし、指示を標準入力で、schema をファイルで渡し、標準出力の JSON を後の段で使う", () => {
+    // 本物の CLI の代わりに、受け取ったものを書き残して JSON を返すスクリプトを使う
+    writeFileSync(
+      join(work, "fake-ai.sh"),
+      `cat > got-prompt.txt; cp "$STATEWORKFLOW_SCHEMA_FILE" got-schema.json; echo "$STATEWORKFLOW_SCHEMA_FILE" > got-path.txt; echo '{"risky": true}'\n`,
+    );
+    const r = run(`
+name: other-ai
+steps:
+  - id: diff
+    script: echo "+ rm -rf /"
+  - id: second
+    agent:
+      prompt: "危ないか判定して: {{diff.stdout}}"
+      command: bash fake-ai.sh --sandbox read-only
+      schema: { type: object, properties: { risky: { type: boolean } }, required: [risky] }
+  - id: use
+    script: printf '%s' "$R" > used.txt
+    env: { R: "{{second.risky}}" }
+`);
+    expect(r.code).toBe(0);
+    expect(file("got-prompt.txt")).toBe("危ないか判定して: + rm -rf /");
+    expect(JSON.parse(file("got-schema.json")).required).toEqual(["risky"]);
+    expect(existsSync(file("got-path.txt").trim())).toBe(false);
+    expect(file("used.txt")).toBe("true");
+    expect(state().steps.second.output).toBe('{"risky": true}');
+    expect(record("steps/second/1/prompt.txt")).toBe("危ないか判定して: + rm -rf /");
+    expect(calls()).toHaveLength(0);
+  });
+
+  test.each([
+    ["終了コードが 0 でない", "echo oops >&2; exit 3", "command の終了コード 3"],
+    ["標準出力が JSON でない", "echo 'はい、危険です'", "command の標準出力が JSON ではありません"],
+    ["標準出力が schema に合わない", `echo '{"risky": "yes"}'`, "schema に合いません"],
+  ])("%s ときは失敗にし、後の段へ進まない", (_, command, message) => {
+    const r = run(`
+name: other-ai-fail
+steps:
+  - id: a
+    agent:
+      prompt: p
+      command: ${JSON.stringify(command)}
+      schema: { type: object, properties: { risky: { type: boolean } }, required: [risky] }
+  - id: b
+    script: touch after.txt
+`);
+    expect(r.code).toBe(1);
+    expect(state().steps.a.error).toContain(message);
+    expect(existsSync(join(work, "after.txt"))).toBe(false);
+  });
+});
+
 describe("前の段の結果の参照", () => {
   test("when が false の段を飛ばし、true の段を実行する", () => {
     responses([{ structured: { major: false } }]);
@@ -284,6 +370,37 @@ steps:
     expect(r.code).toBe(0);
     expect(state().steps.approve.status).toBe("skipped");
     expect(existsSync(join(work, "always.txt"))).toBe(true);
+  });
+
+  test("when の式で、否定・比較・かつ・または を使って分岐し、左だけで決まれば右を見ない", () => {
+    const r = run(`name: expr
+steps:
+  - id: a
+    script: |
+      echo "n=3" >> "$STATEWORKFLOW_OUTPUT"
+      echo "flag=false" >> "$STATEWORKFLOW_OUTPUT"
+  - id: b
+    when: "!{{a.outputs.flag}}"
+    script: "true"
+  - id: c
+    when: "{{a.outputs.n}} > 5 || false"
+    script: "true"
+  - id: d
+    when: "({{a.outputs.n}} == '3' || {{a.outputs.n}} == '4') && {{a.outputs.flag}} != 'true'"
+    script: "true"
+  - id: e
+    when: "false && {{c.stdout}}"
+    script: "true"
+`);
+    expect(r.code).toBe(0);
+    const st = state().steps;
+    expect([st.b.status, st.c.status, st.d.status, st.e.status]).toEqual(["success", "skipped", "success", "skipped"]);
+  });
+
+  test("when の式で型が違う値を比べたら、偽にせずその段を失敗にする", () => {
+    const r = run(`name: exprtype\nsteps:\n  - id: a\n    script: echo "n=3" >> "$STATEWORKFLOW_OUTPUT"\n  - id: b\n    when: "{{a.outputs.n}} == 3"\n    script: "true"\n`);
+    expect(r.code).toBe(1);
+    expect(state().steps.b.error).toBe('型が違うので比べられません: "3"（string） と 3（number）');
   });
 
   test("when が true・false 以外なら失敗する", () => {
@@ -309,6 +426,196 @@ steps:
     expect(r.stderr).toContain("[waiting] g: own");
     expect(cli("approve", onlyRunId()).code).toBe(1);
     expect(state().steps.c.error).toContain("の値がありません");
+  });
+});
+
+describe("parallel", () => {
+  test("中の段を同時に動かし、全部が成功か飛ばしなら進み、後の段は中の段を id で参照する", () => {
+    responses([{ structured: { risky: true } }]);
+    const r = run(`
+name: par
+steps:
+  - id: checks
+    parallel:
+      - id: a
+        timeout_minutes: 0.1
+        script: |
+          touch a.started
+          while [ ! -f b.started ]; do sleep 0.05; done
+          echo "n=1" >> "$STATEWORKFLOW_OUTPUT"
+      - id: b
+        timeout_minutes: 0.1
+        script: |
+          touch b.started
+          while [ ! -f a.started ]; do sleep 0.05; done
+      - id: review
+        agent:
+          prompt: 判定して
+          allowed_tools: [Read, Glob, Grep]
+          schema: { type: object, properties: { risky: { type: boolean } }, required: [risky] }
+      - id: off
+        when: "false"
+        script: touch off.txt
+  - id: use
+    script: printf '%s|%s' "$N" "$R" > used.txt
+    env: { N: "{{a.outputs.n}}", R: "{{review.risky}}" }
+`);
+    expect(r.code).toBe(0);
+    expect(file("used.txt")).toBe("1|true");
+    expect(existsSync(join(work, "off.txt"))).toBe(false);
+    const steps = state().steps;
+    expect([steps.checks.status, steps.a.status, steps.b.status, steps.review.status, steps.off.status]).toEqual(["success", "success", "success", "success", "skipped"]);
+    expect(calls()[0].args).toEqual(expect.arrayContaining(["--tools", "Read,Glob,Grep"]));
+    expect(existsSync(join(runsDir, onlyRunId(), "steps/a/1/output.log"))).toBe(true);
+  });
+
+  test("1つ失敗したら、ほかの段を止め、on_fail で戻ると中の段を全部やり直し、失敗した段の出力を渡す", () => {
+    const started = Date.now();
+    const r = run(`
+name: parfail
+steps:
+  - id: prep
+    script: printf '%s\\n' "$WHY" >> prep.txt
+    env: { WHY: "{{failure:checks.output}}" }
+  - id: checks
+    parallel:
+      - id: slow
+        script: |
+          echo x >> slow.txt
+          if [ "$(wc -l < prep.txt)" -lt 2 ]; then sleep 30; fi
+      - id: ok
+        script: echo x >> ok.txt
+      - id: bad
+        script: |
+          if [ "$(wc -l < prep.txt)" -lt 2 ]; then sleep 0.3; echo 壊れている; exit 1; fi
+    on_fail: prep
+    max_retries: 1
+`);
+    expect(r.code).toBe(0);
+    expect(Date.now() - started).toBeLessThan(15_000);
+    expect(file("prep.txt")).toBe("\n壊れている\n");
+    expect(lines("slow.txt")).toBe(2);
+    expect(lines("ok.txt")).toBe(2);
+    const finished = events().filter((e) => e.event === "step_finished" && e.step !== "prep");
+    expect(finished.filter((e) => e.step === "slow").map((e) => e.status)).toEqual(["cancelled", "success"]);
+    expect(finished.find((e) => e.step === "checks")).toMatchObject({ status: "failure", error: "bad が失敗しました: 終了コード 1" });
+  });
+
+  test("中の段が起動する前に失敗したら、まだ始めていない段は始めない", () => {
+    const r = run(`
+name: parearly
+steps:
+  - id: prep
+    script: echo maybe
+  - id: checks
+    parallel:
+      - id: bad
+        when: "{{prep.stdout}}"
+        script: touch bad.txt
+      - id: later
+        script: touch later.txt
+`);
+    expect(r.code).toBe(1);
+    expect(existsSync(join(work, "later.txt"))).toBe(false);
+    expect(state().steps.later.status).toBe("pending");
+    expect(state().steps.checks.error).toContain("bad が失敗しました: when の結果は true か false");
+  });
+
+  test("Ctrl-C ですべての子を止めて cancelled にし、resume は成功した中の段を残して残りだけ動かす", async () => {
+    const p = start(`
+name: parcancel
+steps:
+  - id: checks
+    parallel:
+      - id: quick
+        script: echo x >> quick.txt
+      - id: s1
+        script: |
+          touch s1.started
+          if [ ! -f go ]; then sleep 30; fi
+      - id: s2
+        script: |
+          touch s2.started
+          if [ ! -f go ]; then sleep 30; fi
+`);
+    await waitForFile("s1.started");
+    await waitForFile("s2.started");
+    await waitForFile("quick.txt");
+    await Bun.sleep(200);
+    p.kill("SIGINT");
+    expect(await p.exited).toBe(1);
+    const steps = state().steps;
+    expect([steps.checks.status, steps.quick.status, steps.s1.status, steps.s2.status]).toEqual(["cancelled", "success", "cancelled", "cancelled"]);
+
+    writeFileSync(join(work, "go"), "");
+    expect(cli("resume", onlyRunId()).code).toBe(0);
+    expect(lines("quick.txt")).toBe(1);
+    expect([state().steps.s1.attempt, state().steps.s2.attempt]).toEqual([2, 2]);
+  });
+
+  test("中の段の失敗と戻る予定を一緒に保存するので、ほかの段を止めている途中で落ちても、resume は戻り先から動かす", async () => {
+    const p = start(`
+name: parcrash
+steps:
+  - id: prep
+    script: echo x >> prep.txt
+  - id: checks
+    parallel:
+      - id: bad
+        script: '[ "$(wc -l < prep.txt)" -ge 2 ]'
+      - id: stubborn
+        script: |
+          trap '' TERM
+          echo $$ > stub.pid
+          if [ "$(wc -l < prep.txt)" -lt 2 ]; then sleep 30; fi
+    on_fail: prep
+    max_retries: 1
+`);
+    await waitForFile("stub.pid");
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !state().next) await Bun.sleep(20);
+    // SIGTERM を無視する段を止めきる前（SIGKILL は3秒後）にランナーを殺す
+    p.kill("SIGKILL");
+    await p.exited;
+    expect(state().next).toMatchObject({ kind: "retry", from: "checks", to: "prep" });
+
+    expect(cli("resume", onlyRunId()).code).toBe(2);
+    process.kill(-Number(file("stub.pid")), "SIGKILL");
+    await Bun.sleep(200);
+    expect(cli("resume", onlyRunId()).code).toBe(0);
+    expect(lines("prep.txt")).toBe(2);
+    const resumed = events().findIndex((e) => e.event === "run_resumed");
+    const afterResume = events().slice(resumed).filter((e) => e.event === "step_started").map((e) => e.step);
+    expect(afterResume[0]).toBe("prep");
+    expect(state().steps.checks.retries).toBe(1);
+  });
+
+  test("ランナーが kill -9 で死んだあと、中の段が1つでも動いていれば resume を断る", async () => {
+    const p = start(`
+name: parkilled
+steps:
+  - id: checks
+    parallel:
+      - id: done1
+        script: "true"
+      - id: left
+        script: |
+          echo $$ > left.pid
+          if [ ! -f go ]; then sleep 30; fi
+`);
+    await waitForFile("left.pid");
+    await Bun.sleep(200);
+    p.kill("SIGKILL");
+    await p.exited;
+
+    const refused = cli("resume", onlyRunId());
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("段 left のプロセスがまだ動いています");
+
+    process.kill(-Number(file("left.pid")), "SIGKILL");
+    await Bun.sleep(200);
+    writeFileSync(join(work, "go"), "");
+    expect(cli("resume", onlyRunId()).code).toBe(0);
   });
 });
 
@@ -393,6 +700,88 @@ steps:
     expect([lines("prep.txt"), lines("fix.txt"), lines("test.txt")]).toEqual([1, 3, 3]);
     expect(state().steps.test).toMatchObject({ status: "failure", attempt: 3, retries: 2 });
     expect(readdirSync(join(runsDir, onlyRunId(), "steps/test")).sort()).toEqual(["1", "2", "3"]);
+  });
+
+  test("retry_wait_seconds だけ待ってから戻り、retry_backoff で毎回伸ばす", () => {
+    const r = run(`name: wait\nsteps:\n  - id: a\n    script: exit 1\n    on_fail: a\n    max_retries: 2\n    retry_wait_seconds: 0.3\n    retry_backoff: 2\n`);
+    expect(r.code).toBe(1);
+    // 戻ると決めた時刻（retry の出来事）から、次に段を始めた時刻までを測る。段を動かしていた時間を含めない
+    const time = (name: string) => events().filter((e) => e.event === name).map((e) => Date.parse(e.time));
+    const starts = time("step_started");
+    const retries = time("retry");
+    expect(starts).toHaveLength(3);
+    expect(retries).toHaveLength(2);
+    expect(starts[1]! - retries[0]!).toBeGreaterThanOrEqual(300);
+    expect(starts[1]! - retries[0]!).toBeLessThan(600);
+    expect(starts[2]! - retries[1]!).toBeGreaterThanOrEqual(600);
+    expect(starts[2]! - retries[1]!).toBeLessThan(1200);
+    expect(events().filter((e) => e.event === "retry").map((e) => e.wait_seconds)).toEqual([0.3, 0.6]);
+  });
+
+  test("待っている途中の Ctrl-C ですぐに止まり、resume は残りの時間だけ待つ", async () => {
+    const p = start(`name: waitcancel\nsteps:\n  - id: a\n    script: |\n      [ -f once ] && exit 0\n      touch once\n      exit 1\n    on_fail: a\n    max_retries: 1\n    retry_wait_seconds: 3\n`);
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !(existsSync(runsDir) && readdirSync(runsDir).length === 1 && existsSync(join(runsDir, onlyRunId(), "state.json")) && state().next?.wait_until)) await Bun.sleep(50);
+    const until = Date.parse(state().next.wait_until);
+    const sent = Date.now();
+    p.kill("SIGINT");
+    expect(await p.exited).toBe(1);
+    expect(Date.now() - sent).toBeLessThan(1000);
+    expect(state()).toMatchObject({ status: "cancelled", next: { kind: "retry", from: "a", to: "a", wait_until: new Date(until).toISOString() } });
+
+    expect(cli("resume", onlyRunId()).code).toBe(0);
+    const starts = events().filter((e) => e.event === "step_started").map((e) => Date.parse(e.time));
+    expect(starts).toHaveLength(2);
+    expect(starts[1]!).toBeGreaterThanOrEqual(until);
+    expect(state().next).toBeUndefined();
+  });
+
+  test("戻り先の段は {{failure:id.*}} で戻した段の出力・理由・回数を受け取り、その段が成功したあとは空になる", () => {
+    const r = run(`
+name: why
+steps:
+  - id: write
+    script: printf '[%s|%s|%s]\\n' "$OUT" "$ERR" "$N" >> got.txt
+    env: { OUT: "{{failure:judge.output}}", ERR: "{{failure:judge.error}}", N: "{{failure:judge.count}}" }
+  - id: judge
+    script: |
+      echo "1つ目の問題"
+      sleep 0.2
+      echo "2つ目の問題" >&2
+      [ "$(wc -l < got.txt)" -ge 2 ]
+    on_fail: write
+    max_retries: 2
+  - id: final
+    script: '[ "$(wc -l < got.txt)" -ge 4 ]'
+    on_fail: write
+    max_retries: 1
+`);
+    expect(r.code).toBe(0);
+    expect(file("got.txt")).toBe("[||0]\n[1つ目の問題\n2つ目の問題|終了コード 1|1]\n[||0]\n");
+    expect(state().steps.judge.failure).toBeUndefined();
+  });
+
+  test("戻り先へ渡す失敗の出力は最後の 20,000 文字だけで、時間切れでも残る", () => {
+    const r = run(`
+name: why-long
+steps:
+  - id: write
+    script: printf '%s' "$OUT" > "got-$N.txt"
+    env: { OUT: "{{failure:judge.output}}", N: "{{failure:judge.count}}" }
+  - id: judge
+    timeout_minutes: 0.005
+    script: |
+      [ -f got-1.txt ] && exit 0
+      head -c 30000 /dev/zero | tr '\\0' a; echo
+      echo 最後の行
+      sleep 30
+    on_fail: write
+    max_retries: 1
+`);
+    expect(r.code).toBe(0);
+    const got = file("got-1.txt");
+    expect(got).toHaveLength(20_000);
+    expect(got.endsWith("aaaa\n最後の行")).toBe(true);
   });
 
   test("やり直した結果が成功すれば先へ進む", () => {
