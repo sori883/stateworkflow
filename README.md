@@ -39,6 +39,8 @@ claude plugin validate .
 bun run verify
 ```
 
+CI（`.github/workflows/ci.yml`）は、プッシュとPRごとに`bun run check`と`bun run verify`を実行する。依存の更新はRenovate（`renovate.json`）が出し、CIが通ればmajor以外を自動でマージする。
+
 テストは`claude -p`の代わりに[tests/support/fake-claude.ts](tests/support/fake-claude.ts)を使う。偽の`claude`は、`responses.json`の返事を順に返し、返事より多く呼ばれると終了コード99で失敗する。`result`の行を出さない、出力の前に待つ、も選べる。
 
 `tests/cli`のテストは`docs/spec.md`の約束ごとに1つ置き、ファイルと`describe`は仕様の節に合わせる。作業フォルダとランナーの呼び出しは[tests/support/harness.ts](tests/support/harness.ts)にまとめる。同じ約束を確かめるテストは足さない。ランナーは環境変数`STATEWORKFLOW_CLAUDE`で呼ぶ実行ファイルを差し替えられる。
@@ -54,3 +56,7 @@ bun run verify
 - [nrslib/takt](https://github.com/nrslib/takt)：AIの段に渡すコンテキストの分け方
 - [AleSaiani/agentflow](https://github.com/AleSaiani/agentflow)：AIには構造化データを出させ、分岐はコードで判定する境界の引き方
 - GitHub Actions：`run`の動かし方、`$GITHUB_OUTPUT`、`$GITHUB_STEP_SUMMARY`、`::add-mask::`
+
+## ライセンス
+
+[MIT](LICENSE)
