@@ -118,7 +118,9 @@ steps:
 - 段は上から順に1つずつ実行する。
 - `script`は、`run.ts`を実行したフォルダで`bash --noprofile --norc -eo pipefail -c <script>`として動かす。終了コード0で`success`。引き継ぐ環境から、bashが起動の時点でコードとして読む変数（`BASH_ENV`・`ENV`・`SHELLOPTS`・`BASHOPTS`・`BASH_FUNC_*`）を外す。
 - 段の子プロセスは自分のプロセスグループで動かす。段が終わるとき（成功・失敗・例外のどれでも）、グループに残ったプロセスにSIGTERMを送り、3秒で終わらなければSIGKILLを送る。裏で動かしたプロセスが出力のパイプを持ったまま残り、段が終わらなくなるのを防ぐ。
-- `agent`は`claude -p --output-format stream-json --verbose --no-session-persistence --strict-mcp-config`に、段の項目に応じたフラグを足して動かす。指示は標準入力で渡す。`--strict-mcp-config`で利用者のMCPサーバーを読み込まない（AIの段にSlackやメールなどの道具を見せず、道具の説明で毎回のトークンが膨らむのも防ぐ）。毎回新しいセッションである。最後の`result`の行を読み、終了コードが0、`is_error`が偽、`schema`があれば`structured_output`がschemaに合う、のすべてを満たせば`success`。
+- `agent`は`claude -p --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --setting-sources ""`に、段の項目に応じたフラグを足して動かす。指示は標準入力で渡す。`--strict-mcp-config`で利用者のMCPサーバーを読み込まない（AIの段にSlackやメールなどの道具を見せず、道具の説明で毎回のトークンが膨らむのも防ぐ）。
+- `--setting-sources ""`で、設定ファイル（`~/.claude/settings*.json`、`.claude/settings.json`、`.claude/settings.local.json`）を読み込まない。設定ファイルの`permissions.allow`はYAMLの`allowed_tools`に足されるので、読み込むと、実行する人の設定しだいでYAMLより広く許される（利用者の設定に`Bash(find:*)`があると、`allowed_tools: [Bash(bun test:*)]`の段で`find . -delete`が通ることを本物で確かめた）。許可はYAMLだけで決める。設定ファイルのフック、`enabledPlugins`で入れたプラグイン、`model`・`env`・`apiKeyHelper`も読み込まれない。ログインはOAuth（キーチェーン）か環境変数`ANTHROPIC_API_KEY`を使う。`apiKeyHelper`だけでログインしている人は、AIの段が動かない。
+- 外せないもの：CLAUDE.md（プロジェクトのものは読まれることを確かめた）、組織が管理する設定とプラグイン、Claude Codeが読み取りだけと判断したコマンド（`ls`や`-delete`の無い`find`など）を許可なしで通す振る舞い。毎回新しいセッションである。最後の`result`の行を読み、終了コードが0、`is_error`が偽、`schema`があれば`structured_output`がschemaに合う、のすべてを満たせば`success`。
 - 呼ぶ`claude`の実行ファイルは、環境変数`STATEWORKFLOW_CLAUDE`で差し替えられる（テスト用）。
 - `gate`は、標準入力と標準エラーが端末ならy/Nを聞いて待つ。yで`success`、それ以外で`failure`。端末でなければ待たずに`waiting`で止まり、終了コード3で終わる。`approve`で`success`にし、続きを実行する。
 

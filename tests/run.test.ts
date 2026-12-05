@@ -190,7 +190,7 @@ steps:
     expect(file("used.txt")).toBe("true|2");
     const [c1, c2] = calls();
     expect(c1.stdin).toBe("要約して");
-    expect(c1.args).toEqual(expect.arrayContaining(["-p", "--output-format", "stream-json", "--strict-mcp-config", "--tools", "Read,Bash", "--allowedTools", "Read,Bash(bun test:*)", "--model", "haiku", "--max-budget-usd", "0.5", "--permission-mode", "acceptEdits"]));
+    expect(c1.args).toEqual(expect.arrayContaining(["-p", "--output-format", "stream-json", "--strict-mcp-config", "--setting-sources", "", "--tools", "Read,Bash", "--allowedTools", "Read,Bash(bun test:*)", "--model", "haiku", "--max-budget-usd", "0.5", "--permission-mode", "acceptEdits"]));
     expect(c2.stdin).toBe("判定して: 要約の文章");
     expect(c2.args).toContain("--json-schema");
     expect(c2.args).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk"]));

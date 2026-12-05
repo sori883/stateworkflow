@@ -84,7 +84,7 @@ steps:
 | `script` | （本体） | シェルのコマンド。`bash -eo pipefail`で動く。`{{...}}`は書けない |
 | `script` | `env` | コマンドに渡す環境変数。値に`{{...}}`を書ける。名前は英字・数字・アンダースコア。`PATH`・`BASH_ENV`・`LD_*`など、動くコードを変える変数は書けない（`script`の本文で`export`する）。`{{...}}`の値は、`NODE_OPTIONS`・`GIT_*`・`*_PATH`など、プログラムが設定として読む変数には渡せない（`AI_RESULT`のような名前で渡す） |
 | `agent` | `prompt` | 必須。`claude -p`に渡す指示 |
-| `agent` | `allowed_tools` | 使ってよい道具。`Bash(bun test:*)`のように絞れる。書いていない道具はAIから見えない。`[]`なら道具なし |
+| `agent` | `allowed_tools` | 使ってよい道具。`Bash(bun test:*)`のように絞れる。書いていない道具はAIから見えない。`[]`なら道具なし。`.claude/settings*.json`の許可やフックは読まれないので、許可はここだけで決まる |
 | `agent` | `permission_mode` | 権限のモード。省くと`dontAsk`で、許可していない操作はすべて拒否される |
 | `agent` | `model` | `--model` |
 | `agent` | `max_budget_usd` | この段の予算の上限（`--max-budget-usd`） |

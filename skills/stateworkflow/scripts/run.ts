@@ -806,7 +806,7 @@ async function runAgent(run: Run, step: StepDef & { kind: "agent" }, st: StepSta
   const a = step.agent;
   const prompt = render(a.prompt, run.workflow, run.state);
   writeFileSync(join(dir, "prompt.txt"), run.mask(prompt));
-  const args = ["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config"];
+  const args = ["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""];
   if (a.allowed_tools) {
     const names = [...new Set(a.allowed_tools.map((t) => t.replace(/\(.*$/, "")))];
     args.push("--tools", names.join(","));

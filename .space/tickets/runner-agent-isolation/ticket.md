@@ -1,11 +1,11 @@
 ---
 id: runner-agent-isolation
 title: AIの段で利用者のプラグインや設定をどこまで読み込むか決める
-status: pending
+status: done
 parent:
 depends_on: []
 created: 2026-12-04T12:19:08Z
-updated: 2026-12-04T12:19:08Z
+updated: 2026-12-05T06:59:55Z
 ---
 
 # AIの段で利用者のプラグインや設定をどこまで読み込むか決める
@@ -19,10 +19,17 @@ AIの段（claude -p）でも、利用者が入れたプラグインのフック
 - 外す場合は、利用者の認証（OAuthやキーチェーン）が使えなくならないことを本物で確かめる（--bare は認証を読まないので使えない）。
 
 ## 成果物
+- skills/stateworkflow/scripts/run.ts（agent の段に `--setting-sources ""`）
+- docs/spec.md「実行」の agent の項
+- skills/stateworkflow/SKILL.md の allowed_tools の行
 
 ## checkpoint
-- 現在地：未着手。利用者の判断で後回し（2026-12-05）。
-- 次の操作：Codex（gpt-6.1-sol）のレビューの指摘「利用者の設定の permissions.allow に広い許可（例: Bash）があると、YAMLの allowed_tools: [Bash(bun test:*)] より広く許される」を再現する。プロジェクトの .claude/settings.json に allow: [Bash] を置いて本物の claude（haiku）で touch を頼んだときは拒否され、再現しなかった。~/.claude/settings.json（利用者全体）と settings.local.json ではまだ試していない。
-- 注意：試すときは利用者全体の設定を書き換えない。CLAUDE_CONFIG_DIR を一時フォルダに向けるなど、隔離した設定で試す。
+- 現在地：完了。
+- 次の操作：なし。
+- 注意：CLAUDE.md、組織の管理設定、Claude Code が読み取りだけと判断するコマンドの自動許可は外せない（spec に記載）。
 
 ## 結果
+- 指摘を本物の claude（haiku）で再現した。プロジェクトの `.claude/settings.local.json` に `allow: [Bash]` を置くと、`allowed_tools: [Bash(bun test:*)]` の段で `touch` が通った。利用者全体の設定にある `Bash(find:*)` で `find -delete` が通り、ファイルが消えた。前回再現しなかったのは、信頼していないフォルダでは `.claude/settings.json` の allow が無視されるため。
+- 外すもの：設定ファイルすべて（`--setting-sources ""`）。許可が YAML だけで決まるようにするため。設定ファイルのフックと enabledPlugins のプラグインも読まれなくなる。
+- 残るもの：CLAUDE.md、組織の管理設定・プラグイン。利用者全体の CLAUDE.md が読まれるかは、利用者の設定を書き換えずに確かめる方法が無く、未確認（CLAUDE_CONFIG_DIR を変えるとログインが外れる）。
+- 確かめたこと：ランナー経由の本物の claude で、上の2つが拒否されるようになり、YAML で許した `bun --version` は通り、OAuth のログインのまま動いた。テストは agent のフラグの検証に `--setting-sources ""` を足し、フラグを外すと失敗することを確かめた。
