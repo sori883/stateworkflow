@@ -1,0 +1,164 @@
+# stateworkflow 仕様
+
+運用作業の手順を、AIではなく外部のCLI（ランナー）が進める。ランナーはYAMLに並んだ段を上から順に実行し、AIが要る段だけ`claude -p`を呼ぶ。次にどの段へ進むかは、ランナーがコードで決める。
+
+この文書は保守する人向けである。配布するスキルのフォルダ（`skills/stateworkflow/`）には入れない。
+
+## 置き場所
+
+| パス | 中身 |
+|---|---|
+| `skills/stateworkflow/SKILL.md` | スキルの本文。YAMLを書く・直す、`run.ts`で実行・再開・確認する案内 |
+| `skills/stateworkflow/scripts/run.ts` | ランナー。外部依存なしのBunのTypeScript |
+| `tests/` | ランナーのテスト。`bun test tests` |
+| `package.json`・`tsconfig.json` | 開発用。型チェックの`typescript`と`@types/bun`だけを持つ。配布するスキルは使わない |
+| `.claude-plugin/plugin.json` | リポジトリをプラグインとして読み込むための定義 |
+
+## コマンド
+
+```text
+bun run.ts run <yaml> [--runs-dir <dir>]
+bun run.ts resume <run-id> [--runs-dir <dir>]
+bun run.ts approve <run-id> [--runs-dir <dir>]
+bun run.ts status [--runs-dir <dir>]
+bun run.ts logs <run-id> [<step-id>] [--runs-dir <dir>]
+```
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 最後の段まで`success`か`skipped`で終わった |
+| 1 | 段が失敗して止まった、または中断された |
+| 2 | YAMLの誤り、コマンドの使い方の誤り |
+| 3 | `gate`で承認待ちになって止まった |
+
+`--runs-dir`の既定は、`run.ts`を実行したフォルダの`.stateworkflow/runs/`。利用者は`.stateworkflow/`を`.gitignore`に入れる。
+
+## YAML
+
+```yaml
+name: weekly-dependency-update   # 必須。英小文字・数字・ハイフン
+steps:
+  - id: outdated
+    script: |
+      bun scripts/list-outdated.ts > outdated.txt
+      echo "has_any=$([ -s outdated.txt ] && echo true || echo false)" >> "$STATEWORKFLOW_OUTPUT"
+  - id: update
+    when: "{{outdated.outputs.has_any}}"
+    agent:
+      prompt: "outdated.txt にある依存を上げ、テストを通す"
+      allowed_tools: [Read, Edit, Bash]
+      max_budget_usd: 2
+  - id: test
+    script: bun test
+    on_fail: update
+    max_retries: 2
+  - id: risky
+    agent:
+      prompt: 差分にメジャーバージョンの更新が含まれるか判定する
+      schema: { type: object, properties: { major: { type: boolean } }, required: [major] }
+  - id: approve
+    when: "{{risky.major}}"
+    gate: メジャー更新を含みます。PRを開いてよいですか？
+  - id: pr
+    script: gh pr create --title "$TITLE" --fill
+    env:
+      TITLE: "依存の更新（メジャー更新: {{risky.major}}）"
+```
+
+### 段
+
+各段は`script`・`agent`・`gate`のどれか1つを持つ。
+
+| 段 | 項目 | 意味 |
+|---|---|---|
+| 共通 | `id` | 必須。英小文字・数字・ハイフン・アンダースコア。重複は不可 |
+| 共通 | `when` | 置き換えた結果が`true`なら実行、`false`なら飛ばす。それ以外なら失敗 |
+| 共通 | `on_fail` | 失敗したときに戻る段の`id`。その段自身か、前の段に限る |
+| 共通 | `max_retries` | `on_fail`で戻る回数の上限。`on_fail`を書くなら必須。1以上の整数 |
+| `script` | （本体） | シェルのコマンド。`{{...}}`は書けない |
+| `script` | `env` | コマンドに渡す環境変数。値に`{{...}}`を書ける。名前は`[A-Za-z_][A-Za-z0-9_]*`。bashや動的リンカが値をコードやコードの在りかとして読む変数（`BASH_ENV`・`ENV`・`SHELLOPTS`・`BASHOPTS`・`PS4`・`PROMPT_COMMAND`・`IFS`・`CDPATH`・`GLOBIGNORE`・`BASH_XTRACEFD`・`PATH`・`LD_*`・`DYLD_*`・`BASH_FUNC_*`）と`STATEWORKFLOW_*`は書けない |
+| `agent` | `prompt` | 必須。`claude -p`に渡す指示。`{{...}}`を書ける |
+| `agent` | `allowed_tools` | 使ってよい道具の配列（`Bash(bun test:*)`の形も書ける）。`--allowedTools`に渡し、括弧の前の名前を`--tools`にも渡す。書いていない道具はAIから見えない。`[]`なら道具を使わせない |
+| `agent` | `permission_mode` | `--permission-mode`。省くと`dontAsk`（許可していない操作はすべて拒否）。利用者の普段の権限モードは引き継がない |
+| `agent` | `model` | `--model` |
+| `agent` | `max_budget_usd` | `--max-budget-usd` |
+| `agent` | `schema` | `--json-schema`に渡すJSON Schema。出力が合わなければ失敗 |
+| `gate` | （本体） | 人に見せる確認の文。`{{...}}`を書ける |
+
+### 前の段の結果の参照
+
+| 書き方 | 値 |
+|---|---|
+| `{{id.stdout}}` | `script`段の標準出力。末尾の改行は除く |
+| `{{id.outputs.<key>}}` | `script`段が`$STATEWORKFLOW_OUTPUT`に書いた値 |
+| `{{id.output}}` | `agent`段の返事の文章（`claude -p`の`result`） |
+| `{{id.<field>}}` | `schema`のある`agent`段のJSONの項目。`a.b`で入れ子をたどる |
+
+- 書ける場所は、`when`、`env`の値、`agent.prompt`、`gate`の文。
+- 値が文字列でなければJSONにして埋め込む（`true`、`3`、`{"a":1}`）。
+- 実行の前に、参照先の段がその段より前にあるかを確かめる。
+- 実行の時点で値が無ければ（段が飛ばされた、項目が無い）、その段を実行せずに失敗にする。
+
+## 実行前の検証
+
+実行を始める前にYAML全体を確かめ、誤りがあれば1段も動かさずに終了コード2で終わる。
+
+- `name`と`steps`がある。`steps`が1段以上ある。
+- 各段が`script`・`agent`・`gate`のちょうど1つを持つ。知らない項目が無い。
+- `id`が重複していない。
+- `{{...}}`の参照先が、その段より前の段である。
+- `script`のコマンドに`{{...}}`が無い。`env`に、動くコードを変える変数が無い（前の段の値がコードとして動く道を、`script`の本文と環境変数の両方で塞ぐ）。
+- `on_fail`の戻り先がその段自身か前の段で、`max_retries`がある。
+- `agent.schema`がオブジェクトで、ランナーが確かめられる書き方（`type`・`enum`・`required`・`properties`・`additionalProperties`の真偽値・`items`、説明の`description`・`title`・`$schema`）だけを使っている。`properties`と`items`の中も同じ。`enum`の中身は文字列・数・真偽値・`null`に限り、`===`で比べる。ほかの書き方を黙って無視すると、確かめたつもりになるので誤りにする。外部の検証ライブラリ（ajvなど）は、配布するスキルに依存を持ち込まないために使わない。
+
+## 実行
+
+- 段は上から順に1つずつ実行する。
+- `script`は、`run.ts`を実行したフォルダで`bash --noprofile --norc -eo pipefail -c <script>`として動かす。終了コード0で`success`。引き継ぐ環境から、bashが起動の時点でコードとして読む変数（`BASH_ENV`・`ENV`・`SHELLOPTS`・`BASHOPTS`・`BASH_FUNC_*`）を外す。
+- 段の子プロセスは自分のプロセスグループで動かす。段が終わるとき（成功・失敗・例外のどれでも）、グループに残ったプロセスにSIGTERMを送り、3秒で終わらなければSIGKILLを送る。裏で動かしたプロセスが出力のパイプを持ったまま残り、段が終わらなくなるのを防ぐ。
+- `agent`は`claude -p --output-format stream-json --verbose --no-session-persistence --strict-mcp-config`に、段の項目に応じたフラグを足して動かす。指示は標準入力で渡す。`--strict-mcp-config`で利用者のMCPサーバーを読み込まない（AIの段にSlackやメールなどの道具を見せず、道具の説明で毎回のトークンが膨らむのも防ぐ）。毎回新しいセッションである。最後の`result`の行を読み、終了コードが0、`is_error`が偽、`schema`があれば`structured_output`がschemaに合う、のすべてを満たせば`success`。
+- 呼ぶ`claude`の実行ファイルは、環境変数`STATEWORKFLOW_CLAUDE`で差し替えられる（テスト用）。
+- `gate`は、標準入力と標準エラーが端末ならy/Nを聞いて待つ。yで`success`、それ以外で`failure`。端末でなければ待たずに`waiting`で止まり、終了コード3で終わる。`approve`で`success`にし、続きを実行する。
+
+### 失敗と`on_fail`
+
+- `failure`になった段に`on_fail`があり、戻った回数が`max_retries`未満なら、戻り先から失敗した段までを未実行に戻し、戻り先から実行し直す。戻った回数は段ごとに状態に保存する。
+- `on_fail`が無い、または上限に達したら、実行を`failure`で止める。
+- Ctrl-C（SIGINT）を受けたら、動いている子プロセスのグループにSIGINTを送り、3秒後にSIGTERM、6秒後にSIGKILLを送る。その段（端末で入力を待っている`gate`も含む）を`cancelled`にし、実行を`cancelled`で保存して終了コード1で終わる。段と段の間で受けたときは、次の段を始めずに止める。2回目のCtrl-Cでは、子のグループにSIGKILLを送ってすぐに終了コード130で終わる。このとき状態は`running`のまま残る。
+
+### 再開
+
+`run`・`resume`・`approve`は、実行のフォルダの`lock`にOSのファイルロック（`flock`の排他ロック。`bun:ffi`でlibcを呼ぶ）をかけてから状態を読み、終わるまで持つ。取れなければ1秒待ち、それでも取れなければ終了コード2で断る。ロックはプロセスが終わるとOSが外すので、強制終了のあとに取り直す処理は無い。子プロセスはロックを引き継がない。`lock`の中身は、最後に持ったプロセスのpid（表示用）。`status`は、`running`なのにロックを誰も持っていない実行を「止まっています」と出す。
+
+段の子プロセスを起動したら、そのプロセスグループを段の状態（`pgid`）に保存し、段が終わったら消す。ランナーが`kill -9`などで後始末できずに死ぬと、子は動き続ける。`resume`と`approve`は、`pgid`のグループがまだ動いていれば終了コード2で断り、止め方（`kill -TERM -<pgid>`）を出す。同じ段を二重に動かさないためで、別のプロセスを止めてしまうおそれがあるので、ランナーからは止めない。
+
+`resume <run-id>`は、保存したYAMLの写しを使って、止まった段から実行する。元のYAML（`state.json`の`workflow_path`）の中身が写しと違えば、注意を出し、`workflow_changed`の出来事を記録する。写しで続けるのは、途中で段の並びが変わると、記録と合わなくなるため。`success`と`skipped`の段は実行しない。止まった段（`failure`・`cancelled`）は回数を1つ進めてやり直す。`waiting`の段で`resume`したときは、`gate`をもう一度評価する。
+
+## 記録
+
+```text
+.stateworkflow/runs/<run-id>/
+  workflow.yaml        実行を始めたときのYAMLの写し
+  state.json           実行と各段の状態
+  lock                 flockをかけるファイル。中身は最後に持ったプロセスのpid
+  events.jsonl         出来事を起きた順に1行ずつ
+  summary.md           各段が$STATEWORKFLOW_STEP_SUMMARYに書いたMarkdownをまとめたもの
+  steps/<id>/<attempt>/
+    command.sh         script段：実行したコマンド
+    prompt.txt         agent段：渡した指示（置き換え後）
+    output.log         各行に時刻を付けた出力（stdoutとstderr）
+    stream.jsonl       agent段：claude -pの出力の全文（道具の呼び出しを含む）
+    result.json        agent段：最後のresultの行
+```
+
+- `run-id`は`YYYYMMDD-HHMMSS-<name>`。
+- 実行の状態は`running`・`success`・`failure`・`waiting`・`cancelled`。段の状態は`pending`・`running`・`success`・`failure`・`skipped`・`waiting`・`cancelled`。
+- `events.jsonl`の各行は`{ "time", "event", "step", "attempt", ... }`。`event`は`run_started`・`step_started`・`step_finished`・`step_skipped`・`retry`・`waiting`・`approved`・`run_resumed`・`workflow_changed`・`run_finished`。`step_finished`には`status`、`duration_ms`、`exit_code`、agent段なら`cost_usd`を入れる。
+- 段には環境変数`STATEWORKFLOW_OUTPUT`と`STATEWORKFLOW_STEP_SUMMARY`でファイルのパスを渡す。`OUTPUT`は`key=value`の行と、GitHub Actionsと同じ`key<<EOF`〜`EOF`の複数行の形を読む。
+- 標準出力に`::add-mask::<値>`の行が出たら、その値を以後のログで`***`にする。`env`のうち名前に`TOKEN`・`SECRET`・`KEY`・`PASSWORD`を含むものの値も伏せる。複数行の値は、値全体と各行を伏せる。値がJSONの形で埋め込まれたもの（`"`などに逃がしたもの）も伏せる。
+- 伏せるのは、記録と端末に出すものすべて（`output.log`・`stream.jsonl`・`result.json`・`events.jsonl`・`summary.md`・`command.sh`・`prompt.txt`・端末への出力・`status`・`logs`）。JSONの記録は、文字列にする前に中の文字列の値を伏せる（文字列にしてから伏せると、逃がした値を見落とし、短い値がJSONの記号を潰す）。`status`と`logs`は、出すときに、その時点のすべての伏せる値でもう一度伏せる。`state.json`には後の段で使うために元の値が残る。
+- 端末には、段の開始と結果を1行ずつ標準エラーに出す。
+
+## 最初は作らないもの
+
+並列実行、サブワークフロー、worktreeでの隔離、`claude -p`以外のAI、`when`の比較の式、段のタイムアウト、`::group::`や`::error::`などの注釈、ログの自動削除、外部への通知。2〜3回運用してから判断する。

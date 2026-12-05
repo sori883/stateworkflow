@@ -3,3 +3,9 @@
 
 # Claude Code（個人の設定）
 .claude/settings.local.json
+
+# stateworkflow の実行記録
+.stateworkflow/
+
+# 開発用の依存
+node_modules/

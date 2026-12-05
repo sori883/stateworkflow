@@ -1,0 +1,10 @@
+{
+  "name": "stateworkflow",
+  "version": "0.1.0",
+  "description": "スクリプトの段とclaude -pの段が混ざった運用作業を、YAMLに書いた順に外部のランナーで決定論的に実行する",
+  "author": {
+    "name": "sori883"
+  },
+  "repository": "https://github.com/sori883/stateworkflow",
+  "license": "MIT"
+}
