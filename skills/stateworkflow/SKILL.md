@@ -12,7 +12,7 @@ description: スクリプトを呼ぶ段とAI（claude -p）を呼ぶ段が混�
 - 利用者と一緒にワークフローのYAMLを書く・直す。
 - `run.ts`を実行し、結果・状態・ログを利用者に伝える。
 
-段の中身をAIが代わりに実行したり、ランナーを通さずに手順を進めたりしない。失敗したら、ログを読んで原因を伝え、YAMLかスクリプトを直してから`resume`する。
+段の中身をAIが代わりに実行したり、ランナーを通さずに手順を進めたりしない。失敗したら、ログを読んで原因を伝え、直してから続ける（下の「失敗したとき」）。
 
 ## コマンド
 
@@ -80,14 +80,15 @@ steps:
 | 共通 | `when` | 置き換えた結果が`true`なら実行、`false`なら飛ばす。それ以外なら失敗 |
 | 共通 | `on_fail` | 失敗したときに戻る段の`id`。その段自身か前の段 |
 | 共通 | `max_retries` | `on_fail`で戻る回数の上限。`on_fail`を書くなら必須 |
+| `script`・`agent` | `timeout_minutes` | この段の時間の上限（分）。省くと60分。超えると段のプロセスを止めて失敗にし、`on_fail`があれば戻る。上限は10080（7日） |
 | `script` | （本体） | シェルのコマンド。`bash -eo pipefail`で動く。`{{...}}`は書けない |
-| `script` | `env` | コマンドに渡す環境変数。値に`{{...}}`を書ける。名前は英字・数字・アンダースコア。`PATH`・`BASH_ENV`・`LD_*`など、動くコードを変える変数は書けない（`script`の本文で`export`する） |
+| `script` | `env` | コマンドに渡す環境変数。値に`{{...}}`を書ける。名前は英字・数字・アンダースコア。`PATH`・`BASH_ENV`・`LD_*`など、動くコードを変える変数は書けない（`script`の本文で`export`する）。`{{...}}`の値は、`NODE_OPTIONS`・`GIT_*`・`*_PATH`など、プログラムが設定として読む変数には渡せない（`AI_RESULT`のような名前で渡す） |
 | `agent` | `prompt` | 必須。`claude -p`に渡す指示 |
 | `agent` | `allowed_tools` | 使ってよい道具。`Bash(bun test:*)`のように絞れる。書いていない道具はAIから見えない。`[]`なら道具なし |
 | `agent` | `permission_mode` | 権限のモード。省くと`dontAsk`で、許可していない操作はすべて拒否される |
 | `agent` | `model` | `--model` |
 | `agent` | `max_budget_usd` | この段の予算の上限（`--max-budget-usd`） |
-| `agent` | `schema` | 返事のJSONの形（JSON Schema）。合わなければ失敗。書けるのは`type`・`enum`（文字列・数・真偽値・`null`）・`required`・`properties`・`additionalProperties`（`true`か`false`）・`items`と、説明の`description`・`title`・`$schema`だけ。ほかの書き方（`minimum`、`pattern`、`oneOf`など）は誤りになる |
+| `agent` | `schema` | 返事のJSONの形（JSON Schema）。合わなければ失敗。書けるのは`type`・`enum`（文字列・有限の数・真偽値・`null`）・`required`・`properties`・`additionalProperties`（`true`か`false`）・`items`と、説明の`description`・`title`・`$schema`だけ。ほかの書き方（`minimum`、`pattern`、`oneOf`など）は誤りになる |
 | `gate` | （本体） | 人に見せる確認の文 |
 
 ### 前の段の結果
@@ -105,9 +106,12 @@ steps:
 ### YAMLを書くときの決まり
 
 - AIの結果で分岐したいときは、`agent`に`schema`を付けて`boolean`の項目を出させ、次の段の`when`で参照する。AIの文章を`when`に直接使わない。
+- AIを呼ぶときは`agent`段を使い、`script`から`claude -p`を呼ばない。`agent`段では、許可していない操作の拒否、利用者のMCPサーバーを読み込まないこと、成功の判定（`result`の行、エラー、schema）をランナーが必ず行う。`script`から呼ぶと、これらが抜ける。
 - AIの段には、要る道具だけを`allowed_tools`で許し、`max_budget_usd`を付ける。`allowed_tools`を省くと、AIは既定の道具を使え、読み取りだけの操作は許可なしで通る。書き込みやコマンドを許すときは、`Edit`や`Bash(<コマンド>:*)`を書く。
 - AIの段では、利用者のMCPサーバー（Slack、メールなど）の道具は使えない。使えるのはClaude Codeの組み込みの道具だけである。
 - 前の段の結果は、`prompt`に`{{...}}`で埋め込んだものだけがAIに渡る。AIは毎回新しいセッションで動き、前の段の会話を知らない。
+- 長くかかる段には`timeout_minutes`を書く。省くと60分で止まる。
+- `on_fail`で`gate`より前の段に戻ると、その`gate`はもう一度承認を待つ。
 - 段が終わると、その段が裏で動かしたプロセス（`&`で起動したもの）も止まる。次の段まで動かし続けるものは置けない。
 - 人の確認が要る段は`gate`にする。人が見ていない実行（CI、定期実行）では、`gate`は待たずに承認待ちで止まり、終了コード3で終わる。
 - 書いたら、まず`run`を実行して検証の誤りが無いことを確かめる。誤りがあれば1段も動かずに終わる。

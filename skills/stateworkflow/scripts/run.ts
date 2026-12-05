@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { appendFileSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Subprocess } from "bun";
 import { dlopen, FFIType } from "bun:ffi";
@@ -25,6 +26,7 @@ type StepDef = StepBody & {
   when?: string;
   on_fail?: string;
   max_retries?: number;
+  timeout_minutes?: number;
 };
 
 type Workflow = { name: string; steps: StepDef[] };
@@ -63,6 +65,7 @@ type Outcome = {
   error?: string;
   exit_code?: number;
   cost_usd?: number;
+  timed_out?: boolean;
 };
 
 const EXIT = { success: 0, failure: 1, usage: 2, waiting: 3 } as const;
@@ -74,9 +77,21 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // bash や動的リンカが、値をコードやコードの在りかとして読む環境変数。ここに前の段の値（AIの文章など）が入ると、
 // script の本文に {{...}} が無くてもコードとして動く。どのコードが動くかを変えるものは、script の本文に書かせる。
 const CODE_ENV = /^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|PROMPT_COMMAND|IFS|CDPATH|GLOBIGNORE|BASH_XTRACEFD|PATH|LD_\w*|DYLD_\w*|BASH_FUNC_\w*|STATEWORKFLOW_\w*)$/;
+// {{...}} の値（前の段の結果、AIの文章）を入れてはいけない変数。処理系やよく使う道具が、値を起動の設定やコードとして読む。
+// どのプログラムがどの変数を読むかは数えきれないので、名前を1つずつではなく、よく知られた系統ごとに止める。
+// 書いた人が決めた固定の値（NODE_ENV: production など）は、ここに当たっても書ける。
+const INTERPRETED_ENV = [
+  /^(NODE|PYTHON|PERL\d*|RUBY|JAVA|_JAVA|JDK|GIT|BUN|NPM|YARN|PNPM|DENO|CARGO|RUSTC?|GO|LUA|PHP|TCL|SSH|SUDO|XDG)_\w*$/,
+  /^\w*(OPTIONS|OPTS|OPT|FLAGS|PATH|LIB|PRELOAD|STARTUP|RC)$/,
+  /^(EDITOR|VISUAL|PAGER|MANPAGER|LESS\w*|BROWSER|SHELL|HOME|TMPDIR|TERMINFO|PROMPT\w*)$/,
+];
 // 引き継いだ環境のうち、bash が起動の時点でコードとして読むもの。--noprofile --norc で起動ファイルを読まないのと同じ理由で外す。
 const STARTUP_ENV = /^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS|BASH_FUNC_.*)$/;
 const COMMON_KEYS = ["id", "when", "on_fail", "max_retries"];
+// 人が見ていない実行で、固まった段をいつまでも待たないための既定の上限（GitHub Actions の timeout-minutes と同じ考え）
+const DEFAULT_TIMEOUT_MINUTES = 60;
+// setTimeout は約24.8日を超えるとすぐに発火するので、上限を7日にする
+const MAX_TIMEOUT_MINUTES = 7 * 24 * 60;
 const AGENT_KEYS = ["prompt", "allowed_tools", "permission_mode", "model", "max_budget_usd", "schema"];
 
 class UsageError extends Error {}
@@ -147,7 +162,7 @@ function parseWorkflow(text: string): Workflow {
       return;
     }
     const kind = bodyKeys[0] as StepBody["kind"];
-    const allowed = new Set([...COMMON_KEYS, kind, ...(kind === "script" ? ["env"] : [])]);
+    const allowed = new Set([...COMMON_KEYS, kind, ...(kind === "script" ? ["env"] : []), ...(kind === "gate" ? [] : ["timeout_minutes"])]);
     for (const key of Object.keys(rawStep)) {
       if (!allowed.has(key)) errors.push(`${label}: 知らない項目です: ${key}`);
     }
@@ -170,6 +185,9 @@ function parseWorkflow(text: string): Workflow {
       for (const key of Object.keys(env)) {
         if (!ENV_NAME.test(key)) errors.push(`${label}: env の名前は英字・数字・アンダースコアにしてください: ${key}`);
         else if (CODE_ENV.test(key)) errors.push(`${label}: env に ${key} は書けません。実行するコードを変える変数なので、script の本文で設定してください`);
+        else if (String(env[key]).includes("{{") && INTERPRETED_ENV.some((r) => r.test(key))) {
+          errors.push(`${label}: env の ${key} に {{...}} の値は渡せません。プログラムが起動の設定やコードとして読む変数なので、別の名前で渡し、script の本文で使ってください`);
+        }
       }
       body = { kind, script, env: env as Record<string, string> };
     } else if (kind === "agent") {
@@ -190,7 +208,7 @@ function parseWorkflow(text: string): Workflow {
       for (const key of ["permission_mode", "model"] as const) {
         if (agent[key] !== undefined && typeof agent[key] !== "string") errors.push(`${label}: agent.${key} は文字列にしてください`);
       }
-      if (agent.max_budget_usd !== undefined && (typeof agent.max_budget_usd !== "number" || agent.max_budget_usd <= 0)) {
+      if (agent.max_budget_usd !== undefined && (typeof agent.max_budget_usd !== "number" || !Number.isFinite(agent.max_budget_usd) || agent.max_budget_usd <= 0)) {
         errors.push(`${label}: agent.max_budget_usd は正の数にしてください`);
       }
       if (agent.schema !== undefined && !isRecord(agent.schema)) {
@@ -228,6 +246,13 @@ function parseWorkflow(text: string): Workflow {
       }
     } else if (rawStep.max_retries !== undefined) {
       errors.push(`${label}: max_retries は on_fail と一緒に書いてください`);
+    }
+    if (rawStep.timeout_minutes !== undefined && kind !== "gate") {
+      const t = rawStep.timeout_minutes;
+      if (typeof t !== "number" || !Number.isFinite(t) || t <= 0 || t > MAX_TIMEOUT_MINUTES) {
+        errors.push(`${label}: timeout_minutes は ${MAX_TIMEOUT_MINUTES} 以下の正の数にしてください`);
+      }
+      else step.timeout_minutes = t;
     }
 
     for (const text of templateSources(step)) {
@@ -313,8 +338,8 @@ function checkSchema(schema: { [key: string]: unknown }, path = ""): string[] {
       problems.push(`${path}.type は ${[...SCHEMA_TYPES].join("・")} のどれかにしてください`);
     }
   }
-  if (schema.enum !== undefined && !(Array.isArray(schema.enum) && schema.enum.every((e) => e === null || ["string", "number", "boolean"].includes(typeof e)))) {
-    problems.push(`${path}.enum は文字列・数・真偽値・null の配列にしてください`);
+  if (schema.enum !== undefined && !(Array.isArray(schema.enum) && schema.enum.every((e) => e === null || typeof e === "string" || typeof e === "boolean" || (typeof e === "number" && Number.isFinite(e))))) {
+    problems.push(`${path}.enum は文字列・有限の数・真偽値・null の配列にしてください`);
   }
   if (schema.required !== undefined && !(Array.isArray(schema.required) && schema.required.every((k) => typeof k === "string"))) {
     problems.push(`${path}.required は文字列の配列にしてください`);
@@ -387,12 +412,14 @@ function maskText(text: string, masks: string[]): string {
   return out;
 }
 
+// 秘密の値は、文字列の中だけでなく、JSONのキーや数（PASSWORD: "1234" が 1234 として返る）にも現れる。
 function redactValue<T>(value: T, masks: string[]): T {
   if (typeof value === "string") return maskText(value, masks) as T;
+  if (typeof value === "number" || typeof value === "boolean") return (masks.includes(String(value)) ? "***" : value) as T;
   if (Array.isArray(value)) return value.map((v) => redactValue(v, masks)) as T;
   if (isRecord(value)) {
     const out = dict<unknown>();
-    for (const [k, v] of Object.entries(value)) out[k] = redactValue(v, masks);
+    for (const [k, v] of Object.entries(value)) out[maskText(k, masks)] = redactValue(v, masks);
     return out as T;
   }
   return value;
@@ -417,9 +444,15 @@ class Run {
 
   addMask(value: string): void {
     // ログは行ごとに書くので、複数行の値は行ごとにも伏せる（GitHub Actions と同じ）
+    let added = false;
     for (const part of [value, ...value.split(/\r?\n/)]) {
-      if (part.trim() && !this.state.masks.includes(part)) this.state.masks.push(part);
+      if (part.trim() && !this.state.masks.includes(part)) {
+        this.state.masks.push(part);
+        added = true;
+      }
     }
+    // 段の途中でも logs やランナーの強制終了のあとに伏せられるよう、すぐに保存する
+    if (added) this.save();
   }
 
   save(): void {
@@ -441,13 +474,20 @@ class Run {
   }
 }
 
-function makeRunId(name: string, runsDir: string): string {
+// 実行のフォルダを作れたプロセスだけが、その run-id を持つ。存在を確かめてから作ると、同時の run が同じフォルダを使う。
+function claimRunDir(name: string, runsDir: string): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
   const base = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${name}`;
-  let id = base;
-  for (let n = 2; existsSync(join(runsDir, id)); n++) id = `${base}-${n}`;
-  return id;
+  for (let n = 1; ; n++) {
+    const id = n === 1 ? base : `${base}-${n}`;
+    try {
+      mkdirSync(join(runsDir, id));
+      return id;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+  }
 }
 
 // 1つの実行を進めるプロセスは1つだけにする。実行のフォルダの lock に OS のファイルロック（flock）をかける。
@@ -541,6 +581,7 @@ function say(text: string): void {
 const GRACE_MS = 3000;
 let current: Subprocess | null = null;
 let interrupted = false;
+let interruptedAt = 0;
 let notifyInterrupt = () => {};
 const interruption = new Promise<void>((done) => (notifyInterrupt = done));
 
@@ -553,7 +594,12 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-async function stopGroup(pid: number): Promise<void> {
+// notBefore までは、グループが自分で終わるのを待つ（Ctrl-C のあとの後始末の時間を、SIGINT を送った時刻から数える）
+async function stopGroup(pid: number, notBefore = 0): Promise<void> {
+  while (Date.now() < notBefore) {
+    if (!signalGroup(pid, 0)) return;
+    await Bun.sleep(50);
+  }
   if (!signalGroup(pid, "SIGTERM")) return;
   const deadline = Date.now() + GRACE_MS;
   while (Date.now() < deadline) {
@@ -571,6 +617,7 @@ process.on("SIGINT", () => {
     process.exit(130);
   }
   interrupted = true;
+  interruptedAt = Date.now();
   notifyInterrupt();
   say("中断しています。もう一度 Ctrl-C を押すとすぐに終了します");
   if (!current) return;
@@ -585,26 +632,57 @@ process.on("SIGINT", () => {
 // 読み終わらずに段が終わらないので、bash の終了を待ってから残りを止め、それから読み終わりを待つ。
 // 子のプロセスグループを状態に残す。ランナーが kill -9 などで後始末できずに死ぬと子は残るので、
 // 次に resume するときに、まだ動いている段を二重に起動しないよう確かめる。
-async function supervise(run: Run, st: StepState, proc: Subprocess, readers: Promise<void>[]): Promise<number> {
+// 時間切れも同じ道で止める。グループに SIGTERM を送り、残れば SIGKILL を送る。
+async function supervise(
+  run: Run,
+  step: StepDef,
+  st: StepState,
+  proc: Subprocess,
+  readers: Promise<void>[],
+): Promise<{ code: number; timedOut: boolean }> {
   current = proc;
   st.pgid = proc.pid;
-  run.save();
   let readError: unknown = null;
   const reading = Promise.all(readers).catch((e: unknown) => {
     readError = e;
     signalGroup(proc.pid, "SIGKILL");
   });
+  let timedOut = false;
+  const timer = setTimeout(
+    () => {
+      timedOut = true;
+      void stopGroup(proc.pid);
+    },
+    (step.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000,
+  );
   try {
+    run.save();
     const code = await proc.exited;
-    await stopGroup(proc.pid);
+    clearTimeout(timer);
+    await stopGroup(proc.pid, interrupted ? interruptedAt + GRACE_MS : 0);
     await reading;
     if (readError) throw readError;
-    return code;
+    return { code, timedOut };
   } finally {
+    clearTimeout(timer);
     current = null;
-    signalGroup(proc.pid, "SIGKILL");
-    delete st.pgid;
+    // 例外で抜けたときも、グループが消えたのを確かめてから pgid を外す。消えなければ残し、resume が二重に起動しないようにする
+    if (await stopForSure(proc.pid)) delete st.pgid;
   }
+}
+
+async function stopForSure(pid: number): Promise<boolean> {
+  signalGroup(pid, "SIGKILL");
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline) {
+    if (!signalGroup(pid, 0)) return true;
+    await Bun.sleep(20);
+  }
+  return !signalGroup(pid, 0);
+}
+
+function timeoutOutcome(step: StepDef, code: number): Outcome {
+  return { status: "failure", exit_code: code, timed_out: true, error: `${step.timeout_minutes ?? DEFAULT_TIMEOUT_MINUTES}分で時間切れになりました` };
 }
 
 async function eachLine(stream: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
@@ -648,8 +726,25 @@ async function runScript(run: Run, step: StepDef & { kind: "script" }, st: StepS
     env[key] = render(template, run.workflow, run.state);
     if (SECRET_NAME.test(key)) run.addMask(env[key]);
   }
-  const outputPath = join(dir, "outputs.env");
-  const summaryPath = join(dir, "summary.md");
+  // 段が値を書き込むファイルは伏せる前の値を含むので、記録のフォルダの外に置き、読んだら消す
+  const scratch = mkdtempSync(join(tmpdir(), "stateworkflow-step-"));
+  try {
+    return await runScriptIn(run, step, st, dir, env, scratch);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function runScriptIn(
+  run: Run,
+  step: StepDef & { kind: "script" },
+  st: StepState,
+  dir: string,
+  env: Record<string, string>,
+  scratch: string,
+): Promise<Outcome> {
+  const outputPath = join(scratch, "outputs.env");
+  const summaryPath = join(scratch, "summary.md");
   writeFileSync(outputPath, "");
   writeFileSync(summaryPath, "");
   writeFileSync(join(dir, "command.sh"), run.mask(step.script));
@@ -665,7 +760,7 @@ async function runScript(run: Run, step: StepDef & { kind: "script" }, st: StepS
     detached: true,
   });
   const stdout: string[] = [];
-  const code = await supervise(run, st, proc, [
+  const { code, timedOut } = await supervise(run, step, st, proc, [
     eachLine(proc.stdout, (line) => {
       const mask = line.match(/^::add-mask::(.*)$/);
       if (mask) run.addMask(mask[1]!);
@@ -678,6 +773,7 @@ async function runScript(run: Run, step: StepDef & { kind: "script" }, st: StepS
   const summary = readFileSync(summaryPath, "utf8");
   if (summary.trim()) appendFileSync(join(run.dir, "summary.md"), `${run.mask(summary.trimEnd())}\n\n`);
   if (interrupted) return { status: "cancelled", exit_code: code };
+  if (timedOut) return timeoutOutcome(step, code);
   st.stdout = stdout.join("\n");
   try {
     st.outputs = parseOutputFile(outputPath);
@@ -733,7 +829,7 @@ async function runAgent(run: Run, step: StepDef & { kind: "agent" }, st: StepSta
     detached: true,
   });
   let result: Record<string, unknown> | null = null;
-  const code = await supervise(run, st, proc, [
+  const { code, timedOut } = await supervise(run, step, st, proc, [
     eachLine(proc.stdout, (line) => {
       if (!line.trim()) return;
       let event: unknown;
@@ -753,6 +849,7 @@ async function runAgent(run: Run, step: StepDef & { kind: "agent" }, st: StepSta
     eachLine(proc.stderr, (line) => appendFileSync(log, `${now()} [stderr] ${run.mask(line)}\n`)),
   ]);
   if (interrupted) return { status: "cancelled", exit_code: code };
+  if (timedOut) return timeoutOutcome(step, code);
 
   const res = result as Record<string, unknown> | null;
   if (res) writeFileSync(join(dir, "result.json"), `${JSON.stringify(run.redact(res), null, 2)}\n`);
@@ -843,7 +940,7 @@ async function execute(run: Run): Promise<number> {
     st.status = outcome.status;
     if (outcome.error) st.error = outcome.error;
     const duration_ms = Date.now() - started;
-    run.event("step_finished", { step: step.id, attempt: st.attempt, status: outcome.status, duration_ms, exit_code: outcome.exit_code, cost_usd: outcome.cost_usd, error: outcome.error });
+    run.event("step_finished", { step: step.id, attempt: st.attempt, status: outcome.status, duration_ms, exit_code: outcome.exit_code, cost_usd: outcome.cost_usd, timed_out: outcome.timed_out, error: outcome.error });
     say(`[${outcome.status}] ${step.id} ${(duration_ms / 1000).toFixed(1)}s${outcome.error ? ` - ${run.mask(outcome.error)}` : ""}`);
 
     if (outcome.status === "success") {
@@ -893,13 +990,12 @@ async function cmdRun(yamlPath: string, runsDir: string): Promise<number> {
   const text = readFileSync(yamlPath, "utf8");
   const workflow = parseWorkflow(text);
   mkdirSync(runsDir, { recursive: true });
-  const runId = makeRunId(workflow.name, runsDir);
+  const runId = claimRunDir(workflow.name, runsDir);
   const dir = join(runsDir, runId);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "workflow.yaml"), text);
-  writeFileSync(join(dir, "events.jsonl"), "");
   const release = await acquireLock(dir);
   try {
+    writeFileSync(join(dir, "workflow.yaml"), text);
+    writeFileSync(join(dir, "events.jsonl"), "");
     const steps = dict<StepState>();
     for (const s of workflow.steps) steps[s.id] = { status: "pending", attempt: 0, retries: 0 };
     const time = now();

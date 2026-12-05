@@ -27,13 +27,15 @@ bun run check
 
 `check`は型チェック（`tsc --noEmit`）とテスト（`bun test tests`）を続けて実行する。片方だけなら`bun run typecheck`か`bun run test`。
 
-テストは、macOSかLinuxの`bash`と、gateの端末での動きを確かめるための`python3`（[tests/pty-run.py](tests/pty-run.py)で疑似端末を作る）を使う。ランナーは実行のロックに`flock`を使い、`bun:ffi`でlibcを呼ぶ（Bunの組み込みで、外部の依存ではない）。Windowsでは動かない。
+テストはmacOSかLinuxの`bash`を使う。gateの端末での動きは、Bunの疑似端末（`Bun.spawn`の`terminal`）で確かめる。ランナーは実行のロックに`flock`を使い、`bun:ffi`でlibcを呼ぶ（Bunの組み込みで、外部の依存ではない）。Windowsでは動かない。
 
 ```bash
 claude plugin validate .
 ```
 
-テストは`claude -p`の代わりに[tests/fake-claude.ts](tests/fake-claude.ts)を使う。ランナーは環境変数`STATEWORKFLOW_CLAUDE`で呼ぶ実行ファイルを差し替えられる。
+テストは`claude -p`の代わりに[tests/fake-claude.ts](tests/fake-claude.ts)を使う。偽の`claude`は、`responses.json`の返事を順に返し、返事より多く呼ばれると終了コード99で失敗する。`result`の行を出さない、出力の前に待つ、も選べる。
+
+テストは`docs/spec.md`の約束ごとに1つ置き、`describe`は仕様の節に合わせる。同じ約束を確かめるテストは足さない。ランナーは環境変数`STATEWORKFLOW_CLAUDE`で呼ぶ実行ファイルを差し替えられる。
 
 `skills/stateworkflow/`は、kotoの`plugin/skills/<名前>/`にそのままコピーできる形に保つ。保守する人向けの記述は、このREADMEと`docs/`に置き、スキルのフォルダには入れない。
 
