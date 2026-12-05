@@ -5,10 +5,12 @@
   "scripts": {
     "test": "bun test tests",
     "typecheck": "tsc --noEmit",
-    "check": "tsc --noEmit && bun test tests"
+    "check": "tsc --noEmit && bun test tests",
+    "verify": "bash verification/check.sh"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
+    "fast-check": "^4.11.0",
     "typescript": "^7.0.2"
   }
 }

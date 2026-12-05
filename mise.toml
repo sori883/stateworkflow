@@ -1,0 +1,4 @@
+# 形式検証（verification/）だけで使う。配布するスキルは使わない
+[tools]
+java = "21"
+"github:tlaplus/tlaplus" = { version = "1.7.4", asset_pattern = "tla2tools.jar" }

@@ -402,7 +402,7 @@ function validate(schema: unknown, value: unknown, path = "$"): string | null {
 // ---------- 記録 ----------
 
 // 記録と端末へ出すものは、すべて maskText か redactValue を通す。state.json だけは、後の段で使うために元の値を持つ。
-function maskText(text: string, masks: string[]): string {
+export function maskText(text: string, masks: string[]): string {
   // 秘密の値がエラーの文などにJSONの形で埋め込まれた場合（"a\"b"）も伏せる
   const forms = new Set(masks.flatMap((m) => [m, JSON.stringify(m).slice(1, -1)]));
   let out = text;
@@ -412,10 +412,15 @@ function maskText(text: string, masks: string[]): string {
   return out;
 }
 
-// 秘密の値は、文字列の中だけでなく、JSONのキーや数（PASSWORD: "1234" が 1234 として返る）にも現れる。
-function redactValue<T>(value: T, masks: string[]): T {
+// 秘密の値は、文字列の中だけでなく、JSONのキーや数（PASSWORD: "1234" が 1234 や 51234 として返る）にも現れる。
+// 数と真偽も文字列と同じく、書き方の一部に秘密の値があれば伏せ、伏せた文字列にする。
+export function redactValue<T>(value: T, masks: string[]): T {
   if (typeof value === "string") return maskText(value, masks) as T;
-  if (typeof value === "number" || typeof value === "boolean") return (masks.includes(String(value)) ? "***" : value) as T;
+  if (typeof value === "number" || typeof value === "boolean") {
+    const text = String(value);
+    const masked = maskText(text, masks);
+    return (masked === text ? value : masked) as T;
+  }
   if (Array.isArray(value)) return value.map((v) => redactValue(v, masks)) as T;
   if (isRecord(value)) {
     const out = dict<unknown>();
@@ -534,8 +539,7 @@ async function acquireLock(dir: string): Promise<() => void> {
   }
 }
 
-function isLocked(dir: string): boolean {
-  const path = join(dir, "lock");
+function isLocked(path: string): boolean {
   if (!existsSync(path)) return false;
   const fd = tryLock(path, LOCK_SH);
   if (fd === null) return true;
@@ -550,9 +554,11 @@ async function withRun(runsDir: string, runId: string, body: (run: Run) => Promi
   try {
     const run = loadRun(runsDir, runId);
     for (const [id, st] of Object.entries(run.state.steps)) {
-      if (st.pgid === undefined) continue;
-      if (signalGroup(st.pgid, 0)) {
-        throw new UsageError(`前に止まった実行の段 ${id} のプロセスがまだ動いています（プロセスグループ ${st.pgid}）。終わるのを待つか、kill -TERM -${st.pgid} で止めてから再開してください`);
+      const childLock = join(dir, "steps", id, String(st.attempt), CHILD_LOCK);
+      const groupAlive = st.pgid !== undefined && signalGroup(st.pgid, 0);
+      if (groupAlive || (st.status === "running" && isLocked(childLock))) {
+        const how = groupAlive ? `プロセスグループ ${st.pgid}。kill -TERM -${st.pgid} で止められます` : `lsof ${childLock} で見つかります`;
+        throw new UsageError(`前に止まった実行の段 ${id} のプロセスがまだ動いています（${how}）。終わるのを待つか、止めてから再開してください`);
       }
       delete st.pgid;
     }
@@ -611,7 +617,7 @@ async function stopGroup(pid: number, notBefore = 0): Promise<void> {
 
 // Ctrl-C は止める合図として扱い、ここでは終了しない。段の結果を cancelled にして状態を保存する道は execute が持つ。
 // 2回目の Ctrl-C だけはすぐに終える。そのときの状態は running のまま残り、resume でやり直せる。
-process.on("SIGINT", () => {
+function onInterrupt(): void {
   if (interrupted) {
     if (current) signalGroup(current.pid, "SIGKILL");
     process.exit(130);
@@ -625,7 +631,7 @@ process.on("SIGINT", () => {
   signalGroup(pid, "SIGINT");
   setTimeout(() => signalGroup(pid, "SIGTERM"), GRACE_MS).unref();
   setTimeout(() => signalGroup(pid, "SIGKILL"), GRACE_MS * 2).unref();
-});
+}
 
 // 子プロセスの終わらせ方をここに集める。どう終わっても（正常、失敗、ログの書き込みの例外）、
 // 段を終える前にプロセスグループを止める。bash が終わったあとに裏の子が出力のパイプを持ったまま残ると、
@@ -668,6 +674,22 @@ async function supervise(
     current = null;
     // 例外で抜けたときも、グループが消えたのを確かめてから pgid を外す。消えなければ残し、resume が二重に起動しないようにする
     if (await stopForSure(proc.pid)) delete st.pgid;
+  }
+}
+
+// 段の子に引き継がせるロック。ランナーは子を起動してから pgid を保存するので、その間に kill -9 で死ぬと
+// 状態には pgid が残らない。ロックは起動の前に取り、子は起動と同時に引き継ぐので、子が1つでも生きていれば
+// 持たれたままになる。resume はこれで、pgid を保存する前に死んだときも残った子に気づく。
+const CHILD_LOCK = "child.lock";
+
+function spawnStep(dir: string, cmd: string[], options: { cwd: string; env?: Record<string, string | undefined>; stdin: "ignore" | Blob }): Subprocess<"ignore", "pipe", "pipe"> {
+  const fd = tryLock(join(dir, CHILD_LOCK), LOCK_EX);
+  if (fd === null) throw new Error(`${CHILD_LOCK} を取れませんでした`);
+  try {
+    // 4番目に置いたものが子の fd 3 になる。子が持てばランナーの分は要らないので、起動したらすぐ閉じる
+    return Bun.spawn(cmd, { cwd: options.cwd, env: options.env, stdio: [options.stdin, "pipe", "pipe", fd], detached: true }) as Subprocess<"ignore", "pipe", "pipe">;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -751,13 +773,10 @@ async function runScriptIn(
 
   const log = join(dir, "output.log");
   writeFileSync(log, "");
-  const proc = Bun.spawn(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.script], {
+  const proc = spawnStep(dir, ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step.script], {
     cwd: run.state.cwd,
     env: { ...inheritedEnv(), ...env, STATEWORKFLOW_OUTPUT: outputPath, STATEWORKFLOW_STEP_SUMMARY: summaryPath },
     stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
   });
   const stdout: string[] = [];
   const { code, timedOut } = await supervise(run, step, st, proc, [
@@ -821,12 +840,9 @@ async function runAgent(run: Run, step: StepDef & { kind: "agent" }, st: StepSta
   const stream = join(dir, "stream.jsonl");
   writeFileSync(log, "");
   writeFileSync(stream, "");
-  const proc = Bun.spawn([process.env.STATEWORKFLOW_CLAUDE || "claude", ...args], {
+  const proc = spawnStep(dir, [process.env.STATEWORKFLOW_CLAUDE || "claude", ...args], {
     cwd: run.state.cwd,
     stdin: new Blob([prompt]),
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
   });
   let result: Record<string, unknown> | null = null;
   const { code, timedOut } = await supervise(run, step, st, proc, [
@@ -1062,7 +1078,7 @@ function cmdStatus(runsDir: string): number {
       const at = state.status === "success" ? "-" : (wf.steps[state.cursor]?.id ?? "-");
       const error = state.status === "success" ? "" : ((own(state.steps, at) as StepState | undefined)?.error ?? "");
       // running なのに進めているプロセスがいないのは、強制終了などで止まった実行
-      const status = state.status === "running" && !isLocked(join(runsDir, id)) ? "running（止まっています。resume で再開）" : state.status;
+      const status = state.status === "running" && !isLocked(join(runsDir, id, "lock")) ? "running（止まっています。resume で再開）" : state.status;
       return [state.run_id, status, at, state.updated, maskText(error, state.masks)];
     });
   console.log(["run_id", "status", "step", "updated", "error"].join("\t"));
@@ -1143,13 +1159,17 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
-let exitCode: number;
-try {
-  exitCode = await main(Bun.argv.slice(2));
-} catch (e) {
-  if (!(e instanceof UsageError)) throw e;
-  say(e.message);
-  exitCode = EXIT.usage;
+// テストが伏せる処理などを読み込めるよう、直接実行されたときだけ動かす
+if (import.meta.main) {
+  process.on("SIGINT", onInterrupt);
+  let exitCode: number;
+  try {
+    exitCode = await main(Bun.argv.slice(2));
+  } catch (e) {
+    if (!(e instanceof UsageError)) throw e;
+    say(e.message);
+    exitCode = EXIT.usage;
+  }
+  // gate の入力待ちを中断したときなど、読みかけの標準入力でプロセスが終わらないので、ここで終える
+  process.exit(exitCode);
 }
-// gate の入力待ちを中断したときなど、読みかけの標準入力でプロセスが終わらないので、ここで終える
-process.exit(exitCode);

@@ -15,7 +15,7 @@ bun skills/stateworkflow/scripts/run.ts run workflow.yaml
 
 ## 開発
 
-配布するスキル（`skills/stateworkflow/`）は外部の依存を持たず、Bun 1.4以降だけで動く。開発には、型チェックのための`typescript`と`@types/bun`を使う。これらはリポジトリの直下の`package.json`にあり、配布するスキルには含めない。
+配布するスキル（`skills/stateworkflow/`）は外部の依存を持たず、Bun 1.4以降だけで動く。開発には、型チェックのための`typescript`と`@types/bun`、伏せる値をランダムな入力で確かめるための`fast-check`を使う。これらはリポジトリの直下の`package.json`にあり、配布するスキルには含めない。
 
 ```bash
 bun install
@@ -31,6 +31,12 @@ bun run check
 
 ```bash
 claude plugin validate .
+```
+
+段の起動と再開（kill -9 のあとに同じ段を二重に動かさないこと）は、TLA+ のモデル検査でも確かめる。Java と TLA+ tools は`mise.toml`で版を固定してあり、`mise install`で入る。モデルと手順は[.claude/skills/verify-step-launch/SKILL.md](.claude/skills/verify-step-launch/SKILL.md)にある。
+
+```bash
+bun run verify
 ```
 
 テストは`claude -p`の代わりに[tests/fake-claude.ts](tests/fake-claude.ts)を使う。偽の`claude`は、`responses.json`の返事を順に返し、返事より多く呼ばれると終了コード99で失敗する。`result`の行を出さない、出力の前に待つ、も選べる。

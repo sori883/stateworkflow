@@ -555,6 +555,29 @@ steps:
     writeFileSync(join(work, "fast.flag"), "");
     expect(cli("resume", onlyRunId()).code).toBe(0);
   });
+  test("段の子を起動して pgid を保存する前にランナーが死んでも、残った子と二重に動かさない", async () => {
+    const p = start(`name: early\nsteps:\n  - id: a\n    script: |\n      echo x >> ran.txt\n      if [ ! -f fast.flag ]; then sleep 30; fi\n`);
+    await waitForFile("ran.txt");
+    p.kill("SIGKILL");
+    await p.exited;
+    // pgid を保存する前に死んだときと同じ状態にする（段は running、pgid は無く、子は生きている）
+    const pgid = state().steps.a.pgid as number;
+    const path = join(runsDir, onlyRunId(), "state.json");
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    delete saved.steps.a.pgid;
+    writeFileSync(path, JSON.stringify(saved));
+
+    const refused = cli("resume", onlyRunId());
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("まだ動いています");
+    expect(lines("ran.txt")).toBe(1);
+
+    process.kill(-pgid, "SIGKILL");
+    await Bun.sleep(200);
+    writeFileSync(join(work, "fast.flag"), "");
+    expect(cli("resume", onlyRunId()).code).toBe(0);
+    expect(lines("ran.txt")).toBe(2);
+  });
 });
 
 describe("記録と表示", () => {
